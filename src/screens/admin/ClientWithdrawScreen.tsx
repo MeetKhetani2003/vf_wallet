@@ -266,49 +266,44 @@ export const ClientWithdrawScreen = () => {
   const numericAmount = parseFloat(amountText.replace(/,/g, '')) || 0;
   const requestedPaise = numericAmount > 0 ? rupeesToPaise(numericAmount) : 0;
 
-  // 1. Is requested amount exceeding client's total balance?
-  const isAmountExceedingBalance = requestedPaise > totalBalancePaise;
+  // 1. Is requested amount equal to or greater than client's total wallet points?
+  // (Withdrawal amount CAN be more than wallet balance per business specification!)
+  const isWithdrawalAtOrOverBalance = requestedPaise > 0 && requestedPaise >= totalBalancePaise;
 
-  // 2. Did admin enter the exact net cash payable for full cashout (e.g. entered 10,000 when balance is 11,000 and bonus is 1,000)?
+  // 2. Did admin enter the exact net cash payable for full cashout (e.g. entered 1,999 or 10,000 cash)?
   const isEnteredNetCashForFullCashout =
     hasActiveBonus &&
     requestedPaise > 0 &&
-    !isAmountExceedingBalance &&
     Math.abs(requestedPaise - fullCashoutNetCashPaise) <= 100 &&
     fullCashoutNetCashPaise < totalBalancePaise;
 
-  // 3. Is this a full points cashout (e.g. entered all 11,000 points or clicked Full Cashout)?
-  const isFullPointsCashout =
-    requestedPaise > 0 &&
-    !isAmountExceedingBalance &&
-    (Math.abs(requestedPaise - totalBalancePaise) <= 100 || isEnteredNetCashForFullCashout);
-
-  // 4. Effective Points to Debit from client wallet:
-  const effectiveDebitPointsPaise = isAmountExceedingBalance
-    ? requestedPaise
-    : isEnteredNetCashForFullCashout
+  // 3. Effective Points to Debit:
+  // If admin typed net cash (e.g. 1,999), debit points equals client's full balance (2,199).
+  // Otherwise, debit points is exactly what admin entered (e.g. 5,000 or 2,199 or 1,000).
+  const effectiveDebitPointsPaise = isEnteredNetCashForFullCashout
     ? totalBalancePaise
     : requestedPaise;
 
-  // 5. Bonus deduction rules:
-  // Active bonus is deducted ONLY when the client withdraws their FULL balance (all points or entered net cash)!
-  // If it's a partial withdrawal below balance (e.g. 1,000 out of 2,199), NO bonus is deducted, 100% is paid in cash!
+  // 4. Bonus deduction rules:
+  // Active bonus points are REDUCED / DEDUCTED when withdrawal amount is EQUAL TO OR OVER the wallet balance,
+  // or when admin entered the net cash amount!
+  // If it's a partial withdrawal below balance (e.g. 1,000 out of 2,199), NO bonus is deducted (100% cash).
   const isBonusDeductionTriggered =
     hasActiveBonus &&
-    isFullPointsCashout &&
-    !isAmountExceedingBalance;
+    (isWithdrawalAtOrOverBalance || isEnteredNetCashForFullCashout);
 
   const bonusExcludedPaise = isBonusDeductionTriggered ? activeBonusPaise : 0;
 
-  // 6. Net cash payout to client:
-  const netPayoutPaise = isAmountExceedingBalance
-    ? 0
-    : isEnteredNetCashForFullCashout
-    ? requestedPaise
-    : Math.max(0, effectiveDebitPointsPaise - bonusExcludedPaise);
+  // 5. Net cash payout (Withdrawable amount to pay client):
+  // ALWAYS: effectiveDebitPointsPaise - bonusExcludedPaise
+  // For 5,000: 5,000 Points - 200 Bonus = ₹4,800 Cash!
+  // For 2,199: 2,199 Points - 200 Bonus = ₹1,999 Cash!
+  // For 1,999 (net cash): 2,199 Points - 200 Bonus = ₹1,999 Cash!
+  // For 1,000 (partial): 1,000 Points - 0 Bonus = ₹1,000 Cash!
+  const netPayoutPaise = Math.max(0, effectiveDebitPointsPaise - bonusExcludedPaise);
 
   // Final cash payout that MUST match the payment screenshot:
-  const finalCashPayoutPaise = isAmountExceedingBalance ? 0 : netPayoutPaise;
+  const finalCashPayoutPaise = netPayoutPaise;
 
   // Verification: Scanned receipt amount MUST match the FINAL CASH PAYOUT amount
   const isAmountMatched =
@@ -320,14 +315,6 @@ export const ClientWithdrawScreen = () => {
   const handleProcessWithdrawal = async () => {
     if (!selectedClient) {
       Alert.alert('Select Client', 'Please choose a client account first.');
-      return;
-    }
-
-    if (isAmountExceedingBalance) {
-      Alert.alert(
-        'Insufficient Points Balance ❌',
-        `Client "${selectedClient.name}" only has ${(totalBalancePaise / 100).toLocaleString('en-IN')} points available.\n\nYou entered ${(requestedPaise / 100).toLocaleString('en-IN')} points. Client cannot withdraw more than their available wallet points.`
-      );
       return;
     }
 
@@ -518,25 +505,7 @@ export const ClientWithdrawScreen = () => {
               </Text>
             </View>
 
-            {requestedPaise > 0 && isAmountExceedingBalance ? (
-              <View
-                style={[
-                  styles.ruleStatusBox,
-                  { backgroundColor: '#FEE2E2', borderColor: '#EF4444' },
-                ]}
-              >
-                <View style={styles.ruleStatusHeader}>
-                  <Ionicons name="close-circle" size={20} color="#DC2626" />
-                  <Text style={[styles.ruleStatusTitle, { color: '#B91C1C' }]}>
-                    Amount Exceeds Client Balance ❌
-                  </Text>
-                </View>
-
-                <Text style={[styles.ruleStatusDesc, { color: '#991B1B' }]}>
-                  Client only has {(totalBalancePaise / 100).toLocaleString('en-IN')} Points in their wallet. You entered {(requestedPaise / 100).toLocaleString('en-IN')} Points. Client cannot withdraw more than their available points.
-                </Text>
-              </View>
-            ) : requestedPaise > 0 && (
+            {requestedPaise > 0 && (
               <View
                 style={[
                   styles.ruleStatusBox,
@@ -559,8 +528,10 @@ export const ClientWithdrawScreen = () => {
                   >
                     {isEnteredNetCashForFullCashout
                       ? 'Full Cashout: Net Cash Payout Entered'
+                      : isWithdrawalAtOrOverBalance && requestedPaise > totalBalancePaise
+                      ? 'Withdrawal Over Balance: Active Bonus Deducted'
                       : isBonusDeductionTriggered
-                      ? 'Full Cashout: Active Bonus Deducted'
+                      ? 'Equal to Balance: Active Bonus Deducted'
                       : isBonusDeductedInCycle
                       ? 'Subsequent Withdrawal: 100% Cash Payout'
                       : 'Partial Cashout: 100% Cash Payout'}
@@ -570,8 +541,10 @@ export const ClientWithdrawScreen = () => {
                 <Text style={styles.ruleStatusDesc}>
                   {isEnteredNetCashForFullCashout
                     ? `Admin entered net cash of ₹${(requestedPaise / 100).toLocaleString('en-IN')}. All ${(totalBalancePaise / 100).toLocaleString('en-IN')} wallet points will be debited and ${(bonusExcludedPaise / 100).toLocaleString('en-IN')} active bonus deducted.`
+                    : isWithdrawalAtOrOverBalance && requestedPaise > totalBalancePaise
+                    ? `Withdrawal (${(requestedPaise / 100).toLocaleString('en-IN')} Points) is greater than wallet balance (${(totalBalancePaise / 100).toLocaleString('en-IN')} Points). Active bonus of ${(bonusExcludedPaise / 100).toLocaleString('en-IN')} Points from last deposit is deducted.`
                     : isBonusDeductionTriggered
-                    ? `Cashing out full balance of ${(effectiveDebitPointsPaise / 100).toLocaleString('en-IN')} Points. The ${(bonusExcludedPaise / 100).toLocaleString('en-IN')} Points bonus from last deposit is deducted.`
+                    ? `Withdrawal (${(effectiveDebitPointsPaise / 100).toLocaleString('en-IN')} Points) is equal to wallet balance (${(totalBalancePaise / 100).toLocaleString('en-IN')} Points). Active bonus of ${(bonusExcludedPaise / 100).toLocaleString('en-IN')} Points from last deposit is deducted.`
                     : isBonusDeductedInCycle
                     ? 'A withdrawal was already processed in this cycle without a new deposit. All demanded points are paid in cash with 0 bonus cut.'
                     : `Partial withdrawal (${(requestedPaise / 100).toLocaleString('en-IN')} Points) below balance (${(totalBalancePaise / 100).toLocaleString('en-IN')} Points). 100% cash is paid, active bonus remains in wallet.`}
@@ -840,7 +813,6 @@ export const ClientWithdrawScreen = () => {
             disabled={
               isSubmitting ||
               !selectedClient ||
-              isAmountExceedingBalance ||
               requestedPaise <= 0
             }
             fullWidth

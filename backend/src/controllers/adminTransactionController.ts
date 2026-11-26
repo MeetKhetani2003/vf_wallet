@@ -457,17 +457,9 @@ export const createClientWithdrawal = async (
         Math.abs(parsedAmountPaise - fullCashoutNetCashPaise) <= 100 &&
         fullCashoutNetCashPaise < client.totalBalancePaise);
 
-    // If client requested full cashout by typing net cash (e.g. 10,000) or clicking full cashout
+    // If client requested full cashout by typing net cash (e.g. 10,000) or clicking full cashout chip
     if (isEnteredNetCashForFullCashout && parsedAmountPaise < client.totalBalancePaise) {
       parsedAmountPaise = client.totalBalancePaise;
-    }
-
-    // Strict Validation: Cannot withdraw more points than available in wallet
-    if (!isEnteredNetCashForFullCashout && parsedAmountPaise > client.totalBalancePaise) {
-      return res.status(400).json({
-        success: false,
-        error: `Insufficient balance: Client "${client.name}" has ${(client.totalBalancePaise / 100).toLocaleString('en-IN')} points available. Cannot withdraw ${(parsedAmountPaise / 100).toLocaleString('en-IN')} points.`,
-      });
     }
 
     const previousCycleWithdrawn = client.cycleWithdrawnPaise || 0;
