@@ -263,7 +263,9 @@ export const createClientDeposit = async (
         ? dailyBonusInfo.percentage
         : 10.0; // Guaranteed running daily bonus rate
 
-    const newDepositBonusPaise = Math.round((parsedAmountPaise * effectiveBonusRate) / 100);
+    const depositRupees = Math.round(parsedAmountPaise / 100);
+    const bonusRupees = Math.round((depositRupees * effectiveBonusRate) / 100);
+    const newDepositBonusPaise = bonusRupees * 100;
 
     // Points Cycle Rule:
     // If client had an active bonus in the current cycle that has not yet been deducted,
@@ -452,11 +454,20 @@ export const createClientWithdrawal = async (
       Boolean(req.body.isFullCashout) ||
       (activeBonusPaise > 0 &&
         !wasWithdrawalAlreadyDoneInCycle &&
-        Math.abs(parsedAmountPaise - fullCashoutNetCashPaise) <= 100);
+        Math.abs(parsedAmountPaise - fullCashoutNetCashPaise) <= 100 &&
+        fullCashoutNetCashPaise < client.totalBalancePaise);
 
     // If client requested full cashout by typing net cash (e.g. 10,000) or clicking full cashout
     if (isEnteredNetCashForFullCashout && parsedAmountPaise < client.totalBalancePaise) {
       parsedAmountPaise = client.totalBalancePaise;
+    }
+
+    // Strict Validation: Cannot withdraw more points than available in wallet
+    if (!isEnteredNetCashForFullCashout && parsedAmountPaise > client.totalBalancePaise) {
+      return res.status(400).json({
+        success: false,
+        error: `Insufficient balance: Client "${client.name}" has ${(client.totalBalancePaise / 100).toLocaleString('en-IN')} points available. Cannot withdraw ${(parsedAmountPaise / 100).toLocaleString('en-IN')} points.`,
+      });
     }
 
     const previousCycleWithdrawn = client.cycleWithdrawnPaise || 0;
