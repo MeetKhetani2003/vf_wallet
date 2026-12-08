@@ -53,7 +53,7 @@ const formatPoints = (paise?: number) => {
 export const AdminDashboard = () => {
   const navigation = useNavigation<NativeStackNavigationProp<any>>();
   const { user, isSuperAdmin, permissions } = useAuth();
-  const { adminStats, transactions, refreshData } = useWallet();
+  const { adminStats, transactions, expenses, refreshData } = useWallet();
 
   const [dateFilter, setDateFilter] = useState<DateFilterType>('all');
   const [isCustomDateModalVisible, setIsCustomDateModalVisible] = useState(false);
@@ -122,14 +122,66 @@ export const AdminDashboard = () => {
     customEndDate,
   ]);
 
-  // Compute the 4 metrics dynamically from filtered transactions
+  // Filter expenses by selected date range
+  const filteredExpenses = useMemo(() => {
+    return (expenses || []).filter((exp) => {
+      const expTime = new Date(exp.expenseDate || exp.createdAt).getTime();
+      if (dateFilter === 'today') {
+        if (expTime < todayStart || expTime > todayEnd) return false;
+      } else if (dateFilter === 'yesterday') {
+        if (expTime < yesterdayStart || expTime > yesterdayEnd) return false;
+      } else if (dateFilter === 'week') {
+        if (expTime < sevenDaysStart) return false;
+      } else if (dateFilter === 'month') {
+        if (expTime < startOfMonth) return false;
+      } else if (dateFilter === 'custom') {
+        if (customStartDate) {
+          const start = getStartOfDay(new Date(customStartDate));
+          if (!isNaN(start) && expTime < start) return false;
+        }
+        if (customEndDate) {
+          const end = getEndOfDay(new Date(customEndDate));
+          if (!isNaN(end) && expTime > end) return false;
+        }
+      }
+      return true;
+    });
+  }, [
+    expenses,
+    dateFilter,
+    todayStart,
+    todayEnd,
+    yesterdayStart,
+    yesterdayEnd,
+    sevenDaysStart,
+    startOfMonth,
+    customStartDate,
+    customEndDate,
+  ]);
+
+  // Compute the core metrics & Total Summary = Deposit - (Withdraw + Expense)
   const computedMetrics = useMemo(() => {
+    const expenseSumPaise =
+      dateFilter === 'all' && adminStats?.totalExpensePaise !== undefined && (!expenses || expenses.length === 0)
+        ? adminStats.totalExpensePaise
+        : filteredExpenses.reduce((sum, e) => sum + (e.amountPaise || 0), 0);
+
     if (dateFilter === 'all' && adminStats) {
+      const cashDeposited =
+        adminStats.totalCashDepositedPaise ??
+        adminStats.totalApprovedDepositsPaise ??
+        0;
+      const cashWithdrawn =
+        adminStats.totalCashWithdrawnPaise ??
+        adminStats.totalApprovedWithdrawalsPaise ??
+        0;
+      const totalExpensePaise = adminStats.totalExpensePaise ?? expenseSumPaise;
+      const totalSummaryPaise =
+        adminStats.totalSummaryPaise ??
+        cashDeposited - (cashWithdrawn + totalExpensePaise);
+
       return {
-        totalCashDepositedPaise:
-          adminStats.totalCashDepositedPaise ??
-          adminStats.totalApprovedDepositsPaise ??
-          0,
+        totalCashDepositedPaise: cashDeposited,
         totalPointsDepositedPaise:
           adminStats.totalPointsDepositedPaise ??
           (adminStats.totalApprovedDepositsPaise + adminStats.totalBonusGivenPaise),
@@ -137,10 +189,9 @@ export const AdminDashboard = () => {
           adminStats.totalPointsWithdrawnPaise ??
           adminStats.totalApprovedWithdrawalsPaise ??
           0,
-        totalCashWithdrawnPaise:
-          adminStats.totalCashWithdrawnPaise ??
-          adminStats.totalApprovedWithdrawalsPaise ??
-          0,
+        totalCashWithdrawnPaise: cashWithdrawn,
+        totalExpensePaise,
+        totalSummaryPaise,
       };
     }
 
@@ -164,13 +215,17 @@ export const AdminDashboard = () => {
       }
     }
 
+    const totalSummaryPaise = cashDeposited - (cashWithdrawn + expenseSumPaise);
+
     return {
       totalCashDepositedPaise: cashDeposited,
       totalPointsDepositedPaise: pointsDeposited,
       totalPointsWithdrawnPaise: pointsWithdrawn,
       totalCashWithdrawnPaise: cashWithdrawn,
+      totalExpensePaise: expenseSumPaise,
+      totalSummaryPaise,
     };
-  }, [dateFilter, adminStats, filteredTransactions]);
+  }, [dateFilter, adminStats, filteredTransactions, filteredExpenses, expenses]);
 
   const recentTransactions = useMemo(() => {
     return filteredTransactions
@@ -389,7 +444,52 @@ export const AdminDashboard = () => {
           )}
         </View>
 
-        {/* The 4 Core Metrics Grid */}
+        {/* Total Summary Banner: Deposit - (Withdraw + Expense) */}
+        <View
+          style={[
+            styles.totalSummaryCard,
+            computedMetrics.totalSummaryPaise < 0 && styles.totalSummaryCardNegative,
+          ]}
+        >
+          <View style={styles.totalSummaryHeader}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View
+                style={[
+                  styles.totalSummaryIconBox,
+                  computedMetrics.totalSummaryPaise < 0 && { backgroundColor: '#FEE2E2' },
+                ]}
+              >
+                <Ionicons
+                  name="calculator-outline"
+                  size={20}
+                  color={computedMetrics.totalSummaryPaise < 0 ? '#DC2626' : '#15803D'}
+                />
+              </View>
+              <Text style={styles.totalSummaryLabel}>Total Summary</Text>
+            </View>
+            <Text style={styles.totalSummaryFormulaTag}>
+              Deposit - (Withdraw + Expense)
+            </Text>
+          </View>
+
+          <Text
+            style={[
+              styles.totalSummaryValue,
+              computedMetrics.totalSummaryPaise < 0 && { color: '#DC2626' },
+            ]}
+          >
+            {computedMetrics.totalSummaryPaise < 0 ? '-' : ''}
+            {formatPaiseToINR(Math.abs(computedMetrics.totalSummaryPaise))}
+          </Text>
+
+          <Text style={styles.totalSummaryBreakdown}>
+            {formatPaiseToINR(computedMetrics.totalCashDepositedPaise)} - (
+            {formatPaiseToINR(computedMetrics.totalCashWithdrawnPaise)} +{' '}
+            {formatPaiseToINR(computedMetrics.totalExpensePaise)})
+          </Text>
+        </View>
+
+        {/* The Core Metrics Grid */}
         <View style={styles.statsGrid}>
           <StatCard
             title="Total Cash Deposited"
@@ -436,6 +536,15 @@ export const AdminDashboard = () => {
                 ? () => navigation.navigate('ClientWithdraw')
                 : undefined
             }
+          />
+
+          <StatCard
+            title="Total Expense"
+            value={formatPaiseToINR(computedMetrics.totalExpensePaise)}
+            subtitle="Operational & office expenses"
+            icon="receipt-outline"
+            variant="warning"
+            onPress={() => navigation.navigate('Expense')}
           />
 
           <StatCard
@@ -563,6 +672,16 @@ export const AdminDashboard = () => {
               <Text style={styles.actionItemText}>Ledger</Text>
             </TouchableOpacity>
           )}
+
+          <TouchableOpacity
+            style={styles.actionItem}
+            onPress={() => navigation.navigate('Expense')}
+          >
+            <View style={[styles.actionIconBox, { backgroundColor: '#FFEDD5' }]}>
+              <Ionicons name="receipt-outline" size={20} color="#EA580C" />
+            </View>
+            <Text style={styles.actionItemText}>Expense</Text>
+          </TouchableOpacity>
 
           <TouchableOpacity
             style={styles.actionItem}
@@ -827,6 +946,59 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: '700',
     color: colors.text,
+  },
+  totalSummaryCard: {
+    backgroundColor: '#F0FDF4',
+    borderRadius: 18,
+    padding: 16,
+    marginBottom: 14,
+    borderWidth: 1.5,
+    borderColor: '#86EFAC',
+  },
+  totalSummaryCardNegative: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FCA5A5',
+  },
+  totalSummaryHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  totalSummaryIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#DCFCE7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  totalSummaryLabel: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  totalSummaryFormulaTag: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.textSecondary,
+    backgroundColor: colors.white,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    overflow: 'hidden',
+  },
+  totalSummaryValue: {
+    fontSize: 28,
+    fontWeight: '800',
+    color: '#15803D',
+    marginTop: 2,
+  },
+  totalSummaryBreakdown: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    marginTop: 4,
   },
   statsGrid: {
     flexDirection: 'row',

@@ -134,3 +134,19 @@ model SystemSetting {
   value     String
   updatedAt DateTime @updatedAt
 }
+
+model Expense {
+  id            String    @id @default(auto()) @map("_id") @db.ObjectId
+  title         String
+  category      String    @default("General")
+  amountPaise   Int
+  notes         String?
+  expenseDate   DateTime  @default(now())
+  createdById   String
+  createdByName String
+  isArchived    Boolean   @default(false)
+  archivedAt    DateTime?
+  archivedById  String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}

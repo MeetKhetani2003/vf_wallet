@@ -13,6 +13,7 @@ import {
   AdminStats,
   AppNotification,
   BankAccount,
+  Expense,
 } from '../types';
 import { mockWalletService } from '../services/mockWalletService';
 import { storageService } from '../services/storageService';
@@ -22,6 +23,7 @@ import { DEFAULT_BONUS_PERCENTAGE } from '../utils/constants';
 
 interface WalletContextType {
   transactions: Transaction[];
+  expenses: Expense[];
   users: User[];
   bonusConfig: BonusConfig;
   userWallet: UserWalletSummary | null;
@@ -151,6 +153,7 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const { user } = useAuth();
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [bonusConfig, setBonusConfig] = useState<BonusConfig>({
     isEnabled: true,
@@ -206,11 +209,12 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({
             setUserWallet(localWallet);
           }
         } else if (user.role === 'admin') {
-          // 1. Fetch live platform transactions, operational stats, and client roster in parallel
-          const [txnsRes, statsRes, clientsRes] = await Promise.all([
+          // 1. Fetch live platform transactions, operational stats, expenses, and client roster in parallel
+          const [txnsRes, statsRes, clientsRes, expensesRes] = await Promise.all([
             adminApi.getAllTransactions(),
             adminApi.getAdminStats(),
             adminApi.getUsers({ role: 'CLIENT' }),
+            adminApi.getExpenses(),
           ]);
 
           if (txnsRes.success && Array.isArray(txnsRes.transactions)) {
@@ -219,6 +223,10 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({
 
           if (statsRes.success && statsRes.stats) {
             setAdminStats(statsRes.stats);
+          }
+
+          if (expensesRes.success && Array.isArray(expensesRes.expenses)) {
+            setExpenses(expensesRes.expenses);
           }
 
           if (clientsRes.success && Array.isArray(clientsRes.users)) {
@@ -255,6 +263,7 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       } else {
         setTransactions([]);
+        setExpenses([]);
         setUsers([]);
       }
 
@@ -570,6 +579,7 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({
     <WalletContext.Provider
       value={{
         transactions,
+        expenses,
         users,
         bonusConfig,
         userWallet,

@@ -508,6 +508,33 @@ export const adminApi = {
   async deleteBackupPermanently(snapshotId: string) {
     return apiClient.delete(`/admin/backup/permanent/${snapshotId}`);
   },
+
+  // Operational Expenses endpoints
+  async getExpenses(params?: { category?: string; search?: string }) {
+    let query = '';
+    if (params) {
+      const searchParams = new URLSearchParams();
+      if (params.category) searchParams.append('category', params.category);
+      if (params.search) searchParams.append('search', params.search);
+      const str = searchParams.toString();
+      if (str) query = `?${str}`;
+    }
+    return apiClient.get(`/admin/expenses${query}`);
+  },
+
+  async createExpense(data: {
+    title: string;
+    category?: string;
+    amountPaise: number;
+    notes?: string;
+    expenseDate?: string;
+  }) {
+    return apiClient.post('/admin/expenses', data);
+  },
+
+  async deleteExpense(expenseId: string) {
+    return apiClient.delete(`/admin/expenses/${expenseId}`);
+  },
 };
 
 /**

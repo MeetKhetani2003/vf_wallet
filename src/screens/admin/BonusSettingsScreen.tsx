@@ -108,17 +108,19 @@ export const BonusSettingsScreen = () => {
 
     setLoading(true);
     try {
+      const effectiveActive = isBonusActive && percentage > 0;
       const res = await adminApi.setDailyBonus({
         percentage,
-        isActive: isBonusActive,
+        isActive: effectiveActive,
       });
       if (res.success) {
+        setIsBonusActive(effectiveActive);
         setIsSetForToday(true);
-        await updateBonusConfig(percentage, isBonusActive);
+        await updateBonusConfig(percentage, effectiveActive);
         Alert.alert(
           'Daily Bonus Rate Updated! ✅',
           `Running bonus for ${todayDate || 'Today'}:\n• Bonus Rate: ${
-            isBonusActive ? `${percentage}% Active` : 'Disabled (0%)'
+            effectiveActive ? `${percentage}% Active` : '0% (No Bonus Active)'
           }\nThis rate automatically applies to client deposits processed today.`
         );
       } else {

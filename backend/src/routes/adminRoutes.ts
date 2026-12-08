@@ -27,6 +27,11 @@ import {
 } from '../controllers/adminTransactionController';
 import { scanReceiptOcr } from '../controllers/ocrController';
 import {
+  getExpenses,
+  createExpense,
+  deleteExpense,
+} from '../controllers/expenseController';
+import {
   authenticateToken,
   requireStaff,
   requireSuperAdmin,
@@ -107,6 +112,16 @@ router.post(
 // Master Transaction Ledger
 // GET /api/admin/transactions
 router.get('/transactions', getAllTransactions);
+
+// Operational Expenses Routes (Accessible to all staff and Super Admin)
+// GET /api/admin/expenses
+router.get('/expenses', getExpenses);
+
+// POST /api/admin/expenses
+router.post('/expenses', createExpense);
+
+// DELETE /api/admin/expenses/:id
+router.delete('/expenses/:id', deleteExpense);
 
 // Employee Location Tracking Routes
 // POST /api/admin/employee/location (Active employee sends GPS coordinates)

@@ -16,6 +16,7 @@ export interface BackupSnapshotItem {
   totalWithdrawPaise: number;
   clientIds: string[];
   transactionIds: string[];
+  expenseIds?: string[];
   singleTransactionId?: string;
   singleClientId?: string;
   isRestored: boolean;
@@ -82,6 +83,13 @@ export const createAppResetBackup = async (adminId: string, adminName: string) =
     orderBy: { createdAt: 'desc' },
   })) as any[];
 
+  // 2b. Fetch active expenses
+  const activeExpenses = await prisma.expense.findMany({
+    where: { isArchived: false },
+    select: { id: true },
+  });
+  const expenseIds = activeExpenses.map((e) => e.id);
+
   const clientIds = activeClients.map((c) => c.id);
   const transactionIds = activeTransactions.map((t) => t.id);
   const now = new Date();
@@ -119,6 +127,7 @@ export const createAppResetBackup = async (adminId: string, adminName: string) =
     totalWithdrawPaise,
     clientIds,
     transactionIds,
+    expenseIds,
     isRestored: false,
     isPermanentlyDeleted: false,
     clients: activeClients.map((c) => ({
@@ -200,6 +209,18 @@ export const createAppResetBackup = async (adminId: string, adminName: string) =
         lastDepositAmountPaise: 0,
         cycleWithdrawnPaise: 0,
         isBonusDeductedInCycle: false,
+      },
+    });
+  }
+
+  // 5b. Soft-delete active expenses from live view
+  if (expenseIds.length > 0) {
+    await prisma.expense.updateMany({
+      where: { id: { in: expenseIds } },
+      data: {
+        isArchived: true,
+        archivedAt: now,
+        archivedById: adminId,
       },
     });
   }
@@ -568,6 +589,15 @@ export const restoreBackupSnapshot = async (
     });
   }
 
+  // 2b. Un-archive expenses
+  if (snapshot.expenseIds && snapshot.expenseIds.length > 0) {
+    await prisma.expense.updateMany({
+      where: { id: { in: snapshot.expenseIds } },
+      data: {
+        isArchived: false,
+      },
+    });
+  }
   // 3. Restore points to clients without affecting other current data
   if ((snapshot.backupType === 'FULL_RESET' || snapshot.backupType === 'SINGLE_CLIENT') && snapshot.clientBalances) {
     for (const cb of snapshot.clientBalances) {
@@ -667,6 +697,7 @@ export const undoRestoreBackupSnapshot = async (snapshotId: string) => {
   }
 
   // 3. Reverse balance changes that were restored
+  // 3. Restore points to clients without affecting other current data
   if ((snapshot.backupType === 'FULL_RESET' || snapshot.backupType === 'SINGLE_CLIENT') && snapshot.clientBalances) {
     for (const cb of snapshot.clientBalances) {
       if (cb.totalBalancePaise > 0) {

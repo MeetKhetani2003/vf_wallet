@@ -340,7 +340,7 @@ export const ClientOcrDepositScreen = () => {
     ? selectedClient!.bonusPercentage!
     : isDailyBonusActive && dailyBonusRate > 0
     ? dailyBonusRate
-    : 10.0;
+    : 0.0;
   const bonusPaise = Math.round((amountPaise * effectiveBonusPct) / 100);
   const totalCreditPaise = amountPaise + bonusPaise;
 
@@ -547,23 +547,26 @@ export const ClientOcrDepositScreen = () => {
         <View
           style={[
             styles.autoAcceptBanner,
-            !isDailyBonusActive && { backgroundColor: '#F8FAFC', borderColor: '#E2E8F0' },
+            (!isDailyBonusActive || dailyBonusRate <= 0) && {
+              backgroundColor: '#F8FAFC',
+              borderColor: '#E2E8F0',
+            },
           ]}
         >
           <Ionicons
-            name={isDailyBonusActive ? 'gift' : 'information-circle-outline'}
+            name={isDailyBonusActive && dailyBonusRate > 0 ? 'gift' : 'information-circle-outline'}
             size={18}
-            color={isDailyBonusActive ? '#15803D' : '#64748B'}
+            color={isDailyBonusActive && dailyBonusRate > 0 ? '#15803D' : '#64748B'}
           />
           <Text
             style={[
               styles.autoAcceptText,
-              !isDailyBonusActive && { color: '#475569' },
+              (!isDailyBonusActive || dailyBonusRate <= 0) && { color: '#475569' },
             ]}
           >
             {isDailyBonusActive && dailyBonusRate > 0
               ? `Today's Running Bonus: ${dailyBonusRate}% Active (Auto-applied to deposits)`
-              : `Today's Running Bonus: 10% Active (Auto-applied to deposits)`}
+              : `Today's Running Bonus: 0% (No Bonus Active)`}
           </Text>
         </View>
 

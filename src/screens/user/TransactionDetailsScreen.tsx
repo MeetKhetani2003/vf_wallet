@@ -218,7 +218,7 @@ export const TransactionDetailsScreen = () => {
 
               <View style={styles.breakdownRow}>
                 <Text style={styles.breakdownLabel}>
-                  Bonus Credit ({transaction.bonusPercentage || 10}%)
+                  Bonus Credit ({transaction.bonusPercentage ?? 0}%)
                 </Text>
                 <Text style={[styles.breakdownVal, styles.bonusVal]}>
                   +{((transaction.bonusPaise || 0) / 100).toLocaleString('en-IN')} Points
@@ -248,30 +248,20 @@ export const TransactionDetailsScreen = () => {
                 </Text>
               </View>
 
-              <View style={styles.breakdownRow}>
-                <Text style={styles.breakdownLabel}>Bonus Points Deducted</Text>
-                <Text
-                  style={[
-                    styles.breakdownVal,
-                    {
-                      color:
-                        (transaction.bonusPaise ||
-                          transaction.bonusDeductedPaise ||
-                          0) > 0
-                          ? colors.danger
-                          : colors.textSecondary,
-                    },
-                  ]}
-                >
-                  -
-                  {(
-                    (transaction.bonusPaise ||
-                      transaction.bonusDeductedPaise ||
-                      0) / 100
-                  ).toLocaleString('en-IN')}{' '}
-                  Points
-                </Text>
-              </View>
+              {(transaction.bonusPaise || transaction.bonusDeductedPaise || 0) > 0 && (
+                <View style={styles.breakdownRow}>
+                  <Text style={styles.breakdownLabel}>Bonus Points Deducted</Text>
+                  <Text style={[styles.breakdownVal, { color: colors.danger }]}>
+                    -
+                    {(
+                      (transaction.bonusPaise ||
+                        transaction.bonusDeductedPaise ||
+                        0) / 100
+                    ).toLocaleString('en-IN')}{' '}
+                    Points
+                  </Text>
+                </View>
+              )}
 
               <View style={styles.breakdownDivider} />
 

@@ -69,12 +69,11 @@ export const getRunningDailyBonusRate = async (): Promise<{
       }
     }
 
-    // 4. Default: Standard running daily bonus is 10.0% (active)
-    // Seed this into system settings so future queries find it
+    // 4. Default: 0.0% when no daily bonus has been configured yet
     try {
       await prisma.systemSetting.upsert({
         where: { key: 'running_daily_bonus_rate' },
-        create: { key: 'running_daily_bonus_rate', value: '10' },
+        create: { key: 'running_daily_bonus_rate', value: '0' },
         update: {},
       });
     } catch {
@@ -82,8 +81,8 @@ export const getRunningDailyBonusRate = async (): Promise<{
     }
 
     return {
-      percentage: 10.0,
-      isActive: true,
+      percentage: 0.0,
+      isActive: false,
       date: today,
       isSetForToday: false,
     };
@@ -92,8 +91,8 @@ export const getRunningDailyBonusRate = async (): Promise<{
   }
 
   return {
-    percentage: 10.0,
-    isActive: true,
+    percentage: 0.0,
+    isActive: false,
     date: today,
     isSetForToday: false,
   };

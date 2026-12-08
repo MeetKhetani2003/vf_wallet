@@ -19,6 +19,7 @@ import { AdminTransactionHistory } from '../screens/admin/AdminTransactionHistor
 import { AdminProfileScreen } from '../screens/admin/AdminProfileScreen';
 import { ResetDataScreen } from '../screens/admin/ResetDataScreen';
 import { BackupRestoreScreen } from '../screens/admin/BackupRestoreScreen';
+import { ExpenseScreen } from '../screens/admin/ExpenseScreen';
 import { TransactionDetailsScreen } from '../screens/user/TransactionDetailsScreen';
 
 export type AdminStackParamList = {
@@ -36,6 +37,7 @@ export type AdminStackParamList = {
       }
     | undefined;
   ClientWithdraw: { clientId?: string } | undefined;
+  Expense: undefined;
   BonusSettings: undefined;
   AdminTransactions: undefined;
   TransactionDetails: { transactionId: string };
@@ -107,7 +109,7 @@ const AdminTabNavigator = () => {
           name="OcrDepositTab"
           component={ClientOcrDepositScreen}
           options={{
-            tabBarLabel: 'OCR Deposit',
+            tabBarLabel: 'Deposit',
             tabBarIcon: ({ color, focused }) => (
               <Ionicons
                 name={focused ? 'scan-circle' : 'scan-circle-outline'}
@@ -135,6 +137,21 @@ const AdminTabNavigator = () => {
           }}
         />
       )}
+
+      <Tab.Screen
+        name="ExpenseTab"
+        component={ExpenseScreen}
+        options={{
+          tabBarLabel: 'Expense',
+          tabBarIcon: ({ color, focused }) => (
+            <Ionicons
+              name={focused ? 'receipt' : 'receipt-outline'}
+              size={21}
+              color={color}
+            />
+          ),
+        }}
+      />
 
       <Tab.Screen
         name="AdminProfile"
@@ -168,6 +185,7 @@ export const AdminNavigator = () => {
       <Stack.Screen name="UserDetails" component={UserDetailsScreen} />
       <Stack.Screen name="ClientOcrDeposit" component={ClientOcrDepositScreen} />
       <Stack.Screen name="ClientWithdraw" component={ClientWithdrawScreen} />
+      <Stack.Screen name="Expense" component={ExpenseScreen} />
       <Stack.Screen name="BonusSettings" component={BonusSettingsScreen} />
       <Stack.Screen name="AdminTransactions" component={AdminTransactionHistory} />
       <Stack.Screen name="TransactionDetails" component={TransactionDetailsScreen} />

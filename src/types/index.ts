@@ -189,6 +189,18 @@ export interface BonusConfig {
   updatedBy?: string;
 }
 
+export interface Expense {
+  id: string;
+  title: string;
+  category: string;
+  amountPaise: number;
+  notes?: string | null;
+  expenseDate: string;
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+}
+
 export interface AdminStats {
   totalClients?: number;
   totalEmployees?: number;
@@ -199,6 +211,9 @@ export interface AdminStats {
   totalPointsDepositedPaise: number;
   totalPointsWithdrawnPaise: number;
   totalCashWithdrawnPaise: number;
+  totalExpensePaise?: number;
+  totalSummaryPaise?: number;
+  expensesCount?: number;
   totalClientsPointsBalancePaise?: number;
   totalActiveBonusPaise?: number;
   totalBonusDeductedPaise?: number;

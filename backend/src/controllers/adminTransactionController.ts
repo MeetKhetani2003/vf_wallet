@@ -254,14 +254,14 @@ export const createClientDeposit = async (
       }
     }
 
-    // 3. Determine effective bonus percentage & calculate bonus points
+    // 3. Determine effective bonus percentage & calculate bonus points (can be 0%)
     const dailyBonusInfo = await getRunningDailyBonusRate();
     const effectiveBonusRate =
       client.bonusPercentage && client.bonusPercentage > 0
         ? client.bonusPercentage
         : dailyBonusInfo.isActive && dailyBonusInfo.percentage > 0
         ? dailyBonusInfo.percentage
-        : 10.0; // Guaranteed running daily bonus rate
+        : 0.0; // Respects 0% / disabled daily bonus rate
 
     const depositRupees = Math.round(parsedAmountPaise / 100);
     const bonusRupees = Math.round((depositRupees * effectiveBonusRate) / 100);
@@ -435,60 +435,14 @@ export const createClientWithdrawal = async (
       });
     }
 
-    // Points & Cycle Deduction Rules:
-    // Withdrawal is NOT restricted by current wallet points balance.
-    // 1. Check if any withdrawal was already done without deposit again in this cycle:
-    const wasWithdrawalAlreadyDoneInCycle = Boolean(client.isBonusDeductedInCycle);
-    const rawActiveBonus = client.activeBonusPaise || 0;
-    const inferredBonus =
-      !wasWithdrawalAlreadyDoneInCycle &&
-      client.lastDepositAmountPaise &&
-      client.totalBalancePaise > client.lastDepositAmountPaise
-        ? client.totalBalancePaise - client.lastDepositAmountPaise
-        : 0;
-    const activeBonusPaise = rawActiveBonus > 0 ? rawActiveBonus : inferredBonus;
-
-    // Full cashout net cash = Total Points - Active Bonus (e.g. 11,000 - 1,000 = 10,000 cash)
-    const fullCashoutNetCashPaise = Math.max(0, client.totalBalancePaise - activeBonusPaise);
-    const isEnteredNetCashForFullCashout =
-      Boolean(req.body.isFullCashout) ||
-      (activeBonusPaise > 0 &&
-        !wasWithdrawalAlreadyDoneInCycle &&
-        Math.abs(parsedAmountPaise - fullCashoutNetCashPaise) <= 100 &&
-        fullCashoutNetCashPaise < client.totalBalancePaise);
-
-    // If client requested full cashout by typing net cash (e.g. 10,000) or clicking full cashout chip
-    if (isEnteredNetCashForFullCashout && parsedAmountPaise < client.totalBalancePaise) {
-      parsedAmountPaise = client.totalBalancePaise;
-    }
-
+    // Direct 1:1 Cash & Points Withdrawal (NO bonus deduction).
+    // Note: Legacy bonus-cycle withdraw code is preserved in _legacyWithdrawWithBonus.ts.
     const previousCycleWithdrawn = client.cycleWithdrawnPaise || 0;
     const newCycleWithdrawn = previousCycleWithdrawn + parsedAmountPaise;
 
-    let bonusExcludedPaise = 0;
-    let isBonusDeductionTriggered = false;
-
-    if (wasWithdrawalAlreadyDoneInCycle) {
-      // If any withdrawal was already done without deposit again, give all demanded points
-      bonusExcludedPaise = 0;
-      isBonusDeductionTriggered = false;
-    } else {
-      // If no withdrawal done yet in this cycle:
-      // If withdrawal is equal to balance or full cashout: deduct bonus points from last deposit
-      if (
-        (parsedAmountPaise >= client.totalBalancePaise || isEnteredNetCashForFullCashout) &&
-        activeBonusPaise > 0
-      ) {
-        bonusExcludedPaise = activeBonusPaise;
-        isBonusDeductionTriggered = true;
-      } else {
-        // Partial withdrawal below balance: give all demanded points, active bonus remains in wallet
-        bonusExcludedPaise = 0;
-        isBonusDeductionTriggered = false;
-      }
-    }
-
-    const actualPayoutPaise = Math.max(0, parsedAmountPaise - bonusExcludedPaise);
+    const bonusExcludedPaise = 0;
+    const isBonusDeductionTriggered = false;
+    const actualPayoutPaise = parsedAmountPaise; // ₹15,000 cash cut = 15,000 points cut
     const newTotalBalancePaise = Math.max(0, client.totalBalancePaise - parsedAmountPaise);
 
     const paymentAppStr = upiId
@@ -502,25 +456,25 @@ export const createClientWithdrawal = async (
       upiId: upiId || null,
       notes: notes || null,
       requestedPointsPaise: parsedAmountPaise,
-      bonusExcludedPaise,
+      bonusExcludedPaise: 0,
       actualPayoutPaise,
-      activeBonusAtStartPaise: activeBonusPaise,
-      isBonusDeductionTriggered,
+      activeBonusAtStartPaise: client.activeBonusPaise || 0,
+      isBonusDeductionTriggered: false,
       cumulativeCycleWithdrawnPaise: newCycleWithdrawn,
       balanceBeforePaise: client.totalBalancePaise,
       balanceAfterPaise: newTotalBalancePaise,
     };
 
-    // AUTO-ACCEPT Atomic Transaction: Create APPROVED withdrawal & update client balance
+    // AUTO-ACCEPT Atomic Transaction: Create APPROVED withdrawal & debit client points 1:1
     const [transaction, updatedClient] = await prisma.$transaction([
       prisma.transaction.create({
         data: {
           userId: client.id,
           type: TransactionType.WITHDRAWAL,
           status: TransactionStatus.APPROVED,
-          amountPaise: parsedAmountPaise, // Requested debited points
-          bonusPaise: bonusExcludedPaise, // Bonus points cut
-          cashPaidPaise: actualPayoutPaise, // Actual cash (INR) payout sent
+          amountPaise: parsedAmountPaise, // Points cut (e.g. 15,000 Points)
+          bonusPaise: 0, // No bonus deduction
+          cashPaidPaise: actualPayoutPaise, // Cash cut (e.g. ₹15,000)
           withdrawablePaise: actualPayoutPaise,
           imageUrl: imageUrl || screenshotUri || null,
           imageHash: imageHash || null,
@@ -549,15 +503,8 @@ export const createClientWithdrawal = async (
         where: { id: client.id },
         data: {
           totalBalancePaise: newTotalBalancePaise,
-          ...(isBonusDeductionTriggered
-            ? {
-                activeBonusPaise: 0,
-                isBonusDeductedInCycle: true,
-                cycleWithdrawnPaise: newCycleWithdrawn,
-              }
-            : {
-                cycleWithdrawnPaise: newCycleWithdrawn,
-              }),
+          cycleWithdrawnPaise: newCycleWithdrawn,
+          ...(newTotalBalancePaise === 0 ? { activeBonusPaise: 0 } : {}),
         },
         select: {
           id: true,
@@ -571,26 +518,20 @@ export const createClientWithdrawal = async (
 
     return res.status(201).json({
       success: true,
-      message: isBonusDeductionTriggered
-        ? `Withdrawal Approved! Debited ${(parsedAmountPaise / 100).toLocaleString(
-            'en-IN'
-          )} Points. Deducted ${(bonusExcludedPaise / 100).toLocaleString(
-            'en-IN'
-          )} Bonus Points. Pay ₹${(actualPayoutPaise / 100).toLocaleString(
-            'en-IN'
-          )} Cash to ${updatedClient.name}.`
-        : `Withdrawal Approved! Debited ${(parsedAmountPaise / 100).toLocaleString(
-            'en-IN'
-          )} Points. Pay ₹${(actualPayoutPaise / 100).toLocaleString('en-IN')} Cash to ${
-            updatedClient.name
-          } (Full 100% Cashout).`,
+      message: `Withdrawal Approved! ₹${(actualPayoutPaise / 100).toLocaleString(
+        'en-IN'
+      )} Cash & ${(parsedAmountPaise / 100).toLocaleString(
+        'en-IN'
+      )} Points cut for ${updatedClient.name}. Remaining Points: ${(
+        updatedClient.totalBalancePaise / 100
+      ).toLocaleString('en-IN')}.`,
       transaction: {
         ...transaction,
-        bonusDeductedPaise: bonusExcludedPaise,
+        bonusDeductedPaise: 0,
         cashPaidPaise: actualPayoutPaise,
       },
       requestedPointsPaise: parsedAmountPaise,
-      bonusDeductedPaise: bonusExcludedPaise,
+      bonusDeductedPaise: 0,
       cashPaidPaise: actualPayoutPaise,
       withdrawablePaise: actualPayoutPaise,
       clientNewBalancePaise: updatedClient.totalBalancePaise,
@@ -712,7 +653,7 @@ export const getAdminStats = async (
   res: Response
 ) => {
   try {
-    const [totalClients, totalEmployees, transactions, clientsBalanceAgg] = await Promise.all([
+    const [totalClients, totalEmployees, transactions, clientsBalanceAgg, expenseAgg] = await Promise.all([
       prisma.user.count({
         where: {
           role: { in: [Role.CLIENT, Role.USER] },
@@ -744,6 +685,13 @@ export const getAdminStats = async (
         },
         _sum: { totalBalancePaise: true, activeBonusPaise: true },
       }),
+      prisma.expense.aggregate({
+        where: {
+          isArchived: { not: true },
+        },
+        _sum: { amountPaise: true },
+        _count: true,
+      }),
     ]);
 
     let totalCashDepositedPaise = 0;
@@ -769,6 +717,11 @@ export const getAdminStats = async (
       }
     }
 
+    const totalExpensePaise = expenseAgg._sum.amountPaise || 0;
+    const expensesCount = expenseAgg._count || 0;
+    const totalSummaryPaise =
+      totalCashDepositedPaise - (totalCashWithdrawnPaise + totalExpensePaise);
+
     return res.status(200).json({
       success: true,
       stats: {
@@ -785,6 +738,13 @@ export const getAdminStats = async (
         totalPointsWithdrawnPoints: totalPointsWithdrawnPaise / 100,
         totalCashWithdrawnPaise,
         totalCashWithdrawnRupees: totalCashWithdrawnPaise / 100,
+
+        // Expense & Total Summary = Deposit - (Withdraw + Expense)
+        totalExpensePaise,
+        totalExpenseRupees: totalExpensePaise / 100,
+        expensesCount,
+        totalSummaryPaise,
+        totalSummaryRupees: totalSummaryPaise / 100,
 
         // Points Balance & Cycle Metrics
         totalClientsPointsBalancePaise: clientsBalanceAgg._sum.totalBalancePaise || 0,
