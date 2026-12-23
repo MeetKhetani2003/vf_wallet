@@ -2,7 +2,6 @@ import { Response } from 'express';
 import prisma from '../utils/prisma';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { TransactionType, TransactionStatus } from '@prisma/client';
-import { getRunningDailyBonusRate } from '../utils/dailyBonus';
 
 /**
  * POST /api/wallet/deposit
@@ -113,15 +112,9 @@ export const createDepositRequest = async (
       });
     }
 
-    // 4. Calculate bonus based on user's custom bonus percentage or daily running bonus
-    const dailyBonusInfo = await getRunningDailyBonusRate();
-    const bonusRate =
-      user.bonusPercentage && user.bonusPercentage > 0
-        ? user.bonusPercentage
-        : dailyBonusInfo.isActive
-        ? dailyBonusInfo.percentage
-        : 0.0;
-    const calculatedBonusPaise = Math.round((parsedAmountPaise * bonusRate) / 100);
+    // 4. Manual bonus only (no automatic daily or client bonus). Default 0%.
+    const bonusRate = 0.0;
+    const calculatedBonusPaise = 0;
 
     // 5. Create PENDING deposit transaction
     const transaction = await prisma.transaction.create({

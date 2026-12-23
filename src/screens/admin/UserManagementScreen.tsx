@@ -54,8 +54,8 @@ const PERMISSION_DEFINITIONS: Array<{
   },
   {
     key: 'canSetBonus',
-    title: 'Daily Bonus & Rates',
-    desc: 'Manage running daily deposit bonus percentage and client bonus %',
+    title: 'Manual Bonus Entry',
+    desc: 'Allow adding manual bonus % while processing deposits',
     icon: 'gift-outline',
   },
   {
@@ -674,27 +674,10 @@ export const UserManagementScreen = () => {
                         No Password Required
                       </Text>
                       <Text style={[styles.noLoginBadgeText, { marginTop: 2 }]}>
-                        Clients do not log in. Only Full Name & 10-digit Phone number are required.
+                        Clients do not log in. Only Full Name & 10-digit Phone number are required. Bonus is added manually during deposit (defaults to 0%).
                       </Text>
                     </View>
                   </View>
-
-                  {canSetBonus && (
-                    <View style={{ marginTop: 8 }}>
-                      <Text style={styles.fieldLabel}>Custom Bonus % (Optional)</Text>
-                      <TextInput
-                        style={styles.textInput}
-                        placeholder="Leave empty for running daily bonus"
-                        placeholderTextColor={colors.textLight}
-                        keyboardType="decimal-pad"
-                        value={bonusPercentage}
-                        onChangeText={setBonusPercentage}
-                      />
-                      <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 4 }}>
-                        Client-specific bonus will NOT auto-assign. Leave empty so daily running bonus applies automatically.
-                      </Text>
-                    </View>
-                  )}
                 </>
               ) : (
                 <>

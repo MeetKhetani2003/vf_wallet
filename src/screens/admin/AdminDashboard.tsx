@@ -635,20 +635,6 @@ export const AdminDashboard = () => {
             </TouchableOpacity>
           )}
 
-          {canManageDailyRules && (
-            <TouchableOpacity
-              style={styles.actionItem}
-              onPress={() => navigation.navigate('BonusSettings')}
-            >
-              <View
-                style={[styles.actionIconBox, { backgroundColor: '#FEF3C7' }]}
-              >
-                <Ionicons name="options-outline" size={20} color={colors.warningDark} />
-              </View>
-              <Text style={styles.actionItemText}>Daily Rules</Text>
-            </TouchableOpacity>
-          )}
-
           {isSuperAdmin ? (
             <TouchableOpacity
               style={styles.actionItem}

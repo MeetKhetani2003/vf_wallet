@@ -2,7 +2,7 @@ export const APP_NAME = 'VF Wallet';
 export const APP_TAGLINE = 'Secure & Instant Mobile Wallet';
 export const APP_VERSION = '1.0.0';
 
-export const DEFAULT_BONUS_PERCENTAGE = 5;
+export const DEFAULT_BONUS_PERCENTAGE = 0;
 
 export const DEMO_PAYMENT_INFO = {
   upiId: 'vfwallet@icici',

@@ -622,18 +622,16 @@ export const UserDetailsScreen = () => {
                 )}
               </View>
 
-              {/* Show line of set custom bonus */}
+              {/* Manual Bonus Mode Notice */}
               <View style={styles.bonusNoticeLine}>
                 <View style={styles.bonusNoticeLeft}>
                   <Ionicons
-                    name={account.bonusPercentage ? 'gift' : 'sparkles-outline'}
+                    name="gift-outline"
                     size={15}
-                    color={account.bonusPercentage ? '#15803D' : colors.primary}
+                    color={colors.primary}
                   />
                   <Text style={styles.bonusNoticeText}>
-                    {account.bonusPercentage && account.bonusPercentage > 0
-                      ? `Client Custom Bonus: ${account.bonusPercentage}% (Specific Override)`
-                      : 'Custom Bonus: 0% (Daily running bonus applies automatically)'}
+                    Bonus Mode: Manual on Deposit (Defaults to 0% if not entered)
                   </Text>
                 </View>
               </View>
@@ -899,51 +897,18 @@ export const UserDetailsScreen = () => {
           </View>
         )}
 
-        {/* Client Bonus % Config (Permission-Gated) */}
-        {!isEmployee && canEditBonus && (
+        {/* Quick Info: Manual Bonus on Deposit */}
+        {!isEmployee && (
           <View style={styles.card}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-              <Text style={styles.sectionTitle}>Set Custom Bonus Rate</Text>
-              {account.bonusPercentage ? (
-                <View style={styles.customBonusActiveBadge}>
-                  <Text style={styles.customBonusActiveBadgeText}>Custom: {account.bonusPercentage}%</Text>
-                </View>
-              ) : (
-                <View style={styles.customBonusInactiveBadge}>
-                  <Text style={styles.customBonusInactiveBadgeText}>Using Daily Bonus</Text>
-                </View>
-              )}
+              <Text style={styles.sectionTitle}>Deposit Bonus Policy</Text>
+              <View style={styles.customBonusInactiveBadge}>
+                <Text style={styles.customBonusInactiveBadgeText}>Manual (0% Default)</Text>
+              </View>
             </View>
             <Text style={styles.sectionSub}>
-              Client-specific bonus will NOT auto-assign. Set a custom bonus rate here to override the running daily bonus for this client, or leave blank/0 so global daily bonus applies automatically.
+              Automatic daily bonus is disabled. Staff can optionally enter a manual bonus percentage while processing a deposit (defaults to 0% if left empty).
             </Text>
-            <View style={{ marginTop: 8 }}>
-              <Text style={styles.inputLabel}>Custom Bonus (%)</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. 10 (Leave blank or 0 to clear)"
-                placeholderTextColor={colors.textLight}
-                keyboardType="decimal-pad"
-                value={bonusInput}
-                onChangeText={setBonusInput}
-              />
-            </View>
-            <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
-              <PrimaryButton
-                title={isSavingConfig ? 'Saving...' : 'Set Custom Bonus'}
-                onPress={handleSaveClientConfig}
-                loading={isSavingConfig}
-                style={{ flex: 1 }}
-              />
-              {Boolean(account.bonusPercentage) && (
-                <SecondaryButton
-                  title="Clear (Use Daily Rate)"
-                  onPress={handleClearClientBonus}
-                  disabled={isSavingConfig}
-                  style={{ flex: 1 }}
-                />
-              )}
-            </View>
           </View>
         )}
 

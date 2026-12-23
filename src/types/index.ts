@@ -103,6 +103,8 @@ export interface ExtractedPaymentDetails {
   rawText: string;
   isComplete: boolean;
   missingFields: string[];
+  amountScore?: number;
+  hasExplicitCurrency?: boolean;
 }
 
 export interface Transaction {

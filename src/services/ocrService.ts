@@ -1,15 +1,18 @@
 import * as Crypto from 'expo-crypto';
 import * as FileSystem from 'expo-file-system/legacy';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { ExtractedPaymentDetails, Transaction } from '../types';
 import { rupeesToPaise, formatPaiseToINR } from '../utils/currency';
 import { adminApi } from './api';
 
-// Dynamic import or lazy link of ML Kit Text Recognition
+// Dynamic import of Native ML Kit Text Recognition (Dev Build / Standalone APK)
 let NativeTextRecognition: any = null;
+let TextRecognitionScriptEnum: any = null;
 try {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const mlkit = require('@react-native-ml-kit/text-recognition');
   NativeTextRecognition = mlkit.default || mlkit;
+  TextRecognitionScriptEnum = mlkit.TextRecognitionScript || null;
 } catch {
   NativeTextRecognition = null;
 }
@@ -18,6 +21,12 @@ interface AmountCandidate {
   value: number;
   score: number;
   source: string;
+  explicitCurrency: boolean;
+}
+
+interface SpatialLayoutResult {
+  spatialText: string;
+  heroNumbers: number[];
 }
 
 /**
@@ -42,7 +51,11 @@ function detectImageFormat(base64: string, uri: string): { mime: string; filetyp
  * Parses an Indian-formatted currency string (e.g. "1,25,000.50" or "3000.00") into a float.
  */
 function parseIndianNumber(raw: string): number | null {
-  const cleaned = raw.replace(/[,\s]/g, '');
+  let cleaned = raw.replace(/[,\s]/g, '');
+  // If OCR read comma as dot in thousands like "15.000" or "1.50.000"
+  if (/^\d{1,3}(?:\.\d{2,3})*\.\d{3}$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\./g, '');
+  }
   if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null;
   const val = parseFloat(cleaned);
   if (isNaN(val) || val < 1 || val > 100000000) return null;
@@ -52,9 +65,12 @@ function parseIndianNumber(raw: string): number | null {
 /**
  * Parses Indian English rupee words like:
  * "Rupees One Thousand Nine Hundred Ninety Nine Only" -> 1999
+ * "Fifteen Thousand Rupees Only" -> 15000
  */
 function parseRupeesInWords(text: string): number | null {
-  const match = text.match(/rupees\s+([a-z\s\-]+?)(?:\s+only|\)|$|\n\n)/i);
+  const match =
+    text.match(/rupees\s+([a-z\s\-]+?)(?:\s+only|\)|$|\n\n)/i) ||
+    text.match(/([a-z\s\-]{3,60})\s+rupees\s+only\b/i);
   if (!match || !match[1]) return null;
 
   const words = match[1]
@@ -104,41 +120,55 @@ function parseRupeesInWords(text: string): number | null {
 }
 
 /**
+ * Checks if a line represents non-transaction amounts (balances, cashback, offers, limits).
+ */
+function isPromoOrBalanceLine(contextText: string): boolean {
+  return /\b(?:available\s*bal(?:ance)?|avl\.?\s*bal(?:ance)?|closing\s*bal(?:ance)?|opening\s*bal(?:ance)?|ledger\s*bal(?:ance)?|current\s*bal(?:ance)?|total\s*bal(?:ance)?|wallet\s*bal(?:ance)?|account\s*bal(?:ance)?|remaining\s*bal(?:ance)?|bal(?:ance)?\s*[:\-]|cashback|cash\s*back|reward|scratch\s*card|win\s*up\s*to|earn\s*up\s*to|get\s*up\s*to|discount|voucher|coupon|offer|interest\s*rate|credit\s*limit|daily\s*limit|convenience\s*fee|platform\s*fee|gst|charges)\b/i.test(
+    contextText
+  );
+}
+
+/**
  * Checks if a numeric string is likely a year, mobile number, UTR, duration, or masked account digits.
  */
 function isNoiseNumber(numStr: string, line: string): boolean {
   const digitsOnly = numStr.replace(/[^0-9]/g, '');
   const val = parseFloat(numStr.replace(/,/g, ''));
 
-  // Ignore "Paid in 1.51s", "Paid in 1.76 Seconds", "Paid in 4 1.51s"
+  // Ignore "Paid in 1.51s", "Paid in 1.76 Seconds"
   if (/paid\s+in\b/i.test(line) && /(?:s\b|sec|second)/i.test(line)) {
     return true;
   }
-  // Ignore numbers directly followed by 's' (seconds)
-  if (new RegExp(`${numStr.replace(/\./g, '\\.')}\\s*(?:s\\b|sec|second)`, 'i').test(line)) {
+  const escapedNum = numStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Ignore numbers directly followed by 's' (seconds), KB/s, MB/s, 5G, 4G
+  if (new RegExp(`${escapedNum}\\s*(?:s\\b|sec|second|kb\\/s|mb\\/s|ms\\b|hz\\b)`, 'i').test(line)) {
     return true;
   }
   // Ignore 10-digit Indian mobile numbers (unless clearly prefixed by currency symbol)
   if (digitsOnly.length === 10 && /^[6-9]/.test(digitsOnly) && !numStr.includes(',')) {
     return true;
   }
+  // Ignore phone lines like +91 9876543210 or 98765 43210
+  if (/(?:\+91|mobile|phone|contact)\s*[:\-]?\s*/i.test(line) && digitsOnly.length >= 5 && !/[₹]|Rs\.?|INR/i.test(line)) {
+    return true;
+  }
   // Ignore 11+ digit numbers (UTRs, account numbers, order IDs)
   if (digitsOnly.length >= 11 && !numStr.includes('.')) {
     return true;
   }
-  // Ignore 4-digit years (2020-2032) unless preceded by currency symbol
+  // Ignore 4-digit years (2015-2040) unless preceded by explicit currency symbol
   if (
     digitsOnly.length === 4 &&
-    val >= 2020 &&
-    val <= 2032 &&
-    !/[₹¥€£]|Rs\.?|INR/i.test(line)
+    val >= 2015 &&
+    val <= 2040 &&
+    !/[₹]|Rs\.?|INR/i.test(line)
   ) {
     return true;
   }
-  // Ignore masked account digits like XX1234, ****5678, A/C 1234, Bank - 4888
+  // Ignore masked account digits like XX1234, ****5678, ••••1234, A/C 1234, Bank - 4888
   if (
     new RegExp(
-      `(?:x{2,}|\\*{2,}|ending\\s*(?:with|in)?|a\\/c\\s*(?:no\\.?)?|account\\s*(?:no\\.?)?|bank\\s*[-:])\\s*[-:]?\\s*${digitsOnly}`,
+      `(?:x{2,}|\\*{2,}|•{2,}|●{2,}|ending\\s*(?:with|in)?|a\\/c\\s*(?:no\\.?)?|account\\s*(?:no\\.?)?|ifsc|bank\\s*[-:])\\s*[-:]?\\s*${digitsOnly}`,
       'i'
     ).test(line)
   ) {
@@ -162,6 +192,97 @@ function isNoiseNumber(numStr: string, line: string): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * Reconstructs natural reading order (top-to-bottom rows, left-to-right columns)
+ * from ML Kit `blocks` bounding boxes so 2-column tables stay on the same line,
+ * and identifies oversized Hero font numbers using line height.
+ */
+function extractSpatialLayout(blocks: any[]): SpatialLayoutResult {
+  if (!Array.isArray(blocks) || blocks.length === 0) {
+    return { spatialText: '', heroNumbers: [] };
+  }
+
+  interface PositionedLine {
+    text: string;
+    top: number;
+    left: number;
+    height: number;
+    centerY: number;
+  }
+
+  const allLines: PositionedLine[] = [];
+  for (const block of blocks) {
+    const blockLines = Array.isArray(block?.lines) ? block.lines : [];
+    for (const line of blockLines) {
+      const text = typeof line?.text === 'string' ? line.text.trim() : '';
+      if (!text) continue;
+      const frame = line.frame || block.frame;
+      if (frame && typeof frame.top === 'number' && typeof frame.height === 'number') {
+        allLines.push({
+          text,
+          top: frame.top,
+          left: typeof frame.left === 'number' ? frame.left : 0,
+          height: Math.max(1, frame.height),
+          centerY: frame.top + frame.height / 2,
+        });
+      }
+    }
+  }
+
+  if (allLines.length === 0) {
+    return { spatialText: '', heroNumbers: [] };
+  }
+
+  // Median line height to separate body text vs oversized Hero amount
+  const sortedHeights = allLines.map((l) => l.height).sort((a, b) => a - b);
+  const medianHeight = sortedHeights[Math.floor(sortedHeights.length / 2)] || 24;
+  const heroThreshold = Math.max(32, medianHeight * 1.45);
+
+  const heroNumbers: number[] = [];
+  for (const l of allLines) {
+    if (l.height >= heroThreshold && /\d/.test(l.text) && !isPromoOrBalanceLine(l.text)) {
+      const normalized = l.text
+        .replace(/(\d),\s+(\d{2,3})\b/g, '$1,$2')
+        .replace(/(\d)\.(\d{3})(?!\d)/g, '$1,$2');
+      const m = normalized.match(/([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/);
+      if (m && m[1] && !isNoiseNumber(m[1], normalized)) {
+        const val = parseIndianNumber(m[1]);
+        if (val !== null) heroNumbers.push(val);
+      }
+    }
+  }
+
+  // Group lines into visual rows by vertical centerY
+  const sortedByY = allLines.slice().sort((a, b) => a.centerY - b.centerY || a.left - b.left);
+  const rows: PositionedLine[][] = [];
+
+  for (const line of sortedByY) {
+    const lastRow = rows[rows.length - 1];
+    if (lastRow) {
+      const rowAvgY = lastRow.reduce((sum, item) => sum + item.centerY, 0) / lastRow.length;
+      const rowAvgH = lastRow.reduce((sum, item) => sum + item.height, 0) / lastRow.length;
+      const tolerance = Math.max(12, Math.min(rowAvgH, line.height) * 0.65);
+      if (Math.abs(line.centerY - rowAvgY) <= tolerance) {
+        lastRow.push(line);
+        continue;
+      }
+    }
+    rows.push([line]);
+  }
+
+  const spatialText = rows
+    .map((row) =>
+      row
+        .slice()
+        .sort((a, b) => a.left - b.left)
+        .map((l) => l.text)
+        .join('   ')
+    )
+    .join('\n');
+
+  return { spatialText, heroNumbers };
 }
 
 /**
@@ -224,14 +345,37 @@ async function callOcrSpace(
 }
 
 /**
- * Merges two ExtractedPaymentDetails objects (e.g., Engine 2 + Engine 1),
- * keeping the strongest/non-null fields from both.
+ * Merges two ExtractedPaymentDetails objects (e.g., ML Kit + Cloud OCR Engine 2),
+ * selecting the highest-confidence amount candidate across both engines rather than
+ * blindly keeping weak guesses.
  */
 function mergeExtracted(
   primary: ExtractedPaymentDetails,
   secondary: ExtractedPaymentDetails
 ): ExtractedPaymentDetails {
-  const amountPaise = primary.amountPaise ?? secondary.amountPaise;
+  const pScore = primary.amountScore ?? (primary.amountPaise !== null ? 50 : 0);
+  const sScore = secondary.amountScore ?? (secondary.amountPaise !== null ? 50 : 0);
+
+  let amountPaise: number | null = primary.amountPaise;
+  let amountScore = pScore;
+  let hasExplicitCurrency = Boolean(primary.hasExplicitCurrency);
+
+  if (primary.amountPaise === null && secondary.amountPaise !== null) {
+    amountPaise = secondary.amountPaise;
+    amountScore = sScore;
+    hasExplicitCurrency = Boolean(secondary.hasExplicitCurrency);
+  } else if (primary.amountPaise !== null && secondary.amountPaise !== null) {
+    // Explicit currency or clearly stronger candidate beats bare numeric guess
+    const secondaryMuchStronger =
+      (secondary.hasExplicitCurrency && !primary.hasExplicitCurrency) ||
+      sScore >= pScore + 15;
+    if (secondaryMuchStronger) {
+      amountPaise = secondary.amountPaise;
+      amountScore = sScore;
+      hasExplicitCurrency = Boolean(secondary.hasExplicitCurrency);
+    }
+  }
+
   const amountFormatted = amountPaise !== null ? formatPaiseToINR(amountPaise) : null;
   const utrNumber = primary.utrNumber ?? secondary.utrNumber;
   const upiRefNumber = primary.upiRefNumber ?? secondary.upiRefNumber ?? utrNumber;
@@ -282,7 +426,43 @@ function mergeExtracted(
     rawText: combinedRawText,
     isComplete: amountPaise !== null && utrNumber !== null,
     missingFields,
+    amountScore,
+    hasExplicitCurrency,
   };
+}
+
+/**
+ * Resizes and compresses any image URI (including huge PNGs/camera shots) into
+ * a crisp <= 1200px JPEG file with base64 so both ML Kit and Cloud OCR succeed reliably.
+ */
+async function prepareNormalizedJpeg(imageUri: string): Promise<{
+  cacheUri: string;
+  base64: string;
+} | null> {
+  try {
+    const first = await ImageManipulator.manipulateAsync(
+      imageUri,
+      [{ resize: { width: 1200 } }],
+      { compress: 0.8, format: ImageManipulator.SaveFormat.JPEG, base64: true }
+    );
+    if (first.base64) {
+      // OCR.space free tier limit is 1024 KB (~1,360,000 base64 chars); stay safely under 900KB
+      if (first.base64.length > 900000) {
+        const smaller = await ImageManipulator.manipulateAsync(
+          imageUri,
+          [{ resize: { width: 920 } }],
+          { compress: 0.65, format: ImageManipulator.SaveFormat.JPEG, base64: true }
+        );
+        if (smaller.base64) {
+          return { cacheUri: smaller.uri, base64: smaller.base64 };
+        }
+      }
+      return { cacheUri: first.uri, base64: first.base64 };
+    }
+  } catch (e) {
+    console.warn('Image normalization skipped:', e);
+  }
+  return null;
 }
 
 export const ocrService = {
@@ -320,31 +500,32 @@ export const ocrService = {
    * Performs multi-engine text recognition on the given image URI.
    */
   async recognizeText(imageUri: string): Promise<string> {
-    // 1. Primary: Native ML Kit (Dev Build / Standalone APK)
     try {
       if (NativeTextRecognition && typeof NativeTextRecognition.recognize === 'function') {
         const result = await NativeTextRecognition.recognize(imageUri);
-        if (result && result.text && result.text.trim().length > 0) {
-          return result.text.trim();
+        if (result) {
+          const layout = extractSpatialLayout(result.blocks || []);
+          const text = layout.spatialText || result.text?.trim() || '';
+          if (text) return text;
         }
       }
     } catch {
-      console.warn('Native ML Kit unavailable in Expo Go. Using cloud dual-engine OCR...');
+      console.warn('Native ML Kit unavailable, trying cloud OCR...');
     }
 
-    // 2. Secondary: Cloud OCR.space Engine 2 -> Engine 1
     try {
-      if (imageUri && (imageUri.startsWith('file://') || imageUri.startsWith('content://'))) {
-        const base64 = await FileSystem.readAsStringAsync(imageUri, {
+      const norm = await prepareNormalizedJpeg(imageUri);
+      const base64 =
+        norm?.base64 ||
+        (await FileSystem.readAsStringAsync(imageUri, {
           encoding: FileSystem.EncodingType.Base64,
-        });
-        if (base64) {
-          const { mime, filetype } = detectImageFormat(base64, imageUri);
-          const text2 = await callOcrSpace(base64, mime, filetype, '2');
-          if (text2) return text2;
-          const text1 = await callOcrSpace(base64, mime, filetype, '1');
-          if (text1) return text1;
-        }
+        }));
+      if (base64) {
+        const { mime, filetype } = detectImageFormat(base64, imageUri);
+        const text2 = await callOcrSpace(base64, mime, filetype, '2');
+        if (text2) return text2;
+        const text1 = await callOcrSpace(base64, mime, filetype, '1');
+        if (text1) return text1;
       }
     } catch (fallbackError) {
       console.warn('Fallback OCR error:', fallbackError);
@@ -355,25 +536,33 @@ export const ocrService = {
 
   /**
    * High-accuracy structured parsing engine tuned on real Indian payment receipts:
-   * WhatsApp Pay, Paytm, PhonePe, Google Pay, BHIM UPI, Axis Bank UPI,
-   * ICICI/HDFC/SBI Bank NEFT/IMPS, CRED, Amazon Pay, and more.
+   * WhatsApp Pay, Paytm, PhonePe, Google Pay, BHIM UPI, Axis/ICICI/HDFC/SBI/Kotak/BOB,
+   * CRED, Amazon Pay, Super.money, FamPay, Navi, BharatPe, Bank NEFT/IMPS/RTGS.
    */
-  parsePaymentText(rawText: string): ExtractedPaymentDetails {
-    // 1. Normalize unicode whitespace & common OCR misreads of the ₹ symbol:
-    //    OCR engines frequently read ₹ as · (middle dot U+00B7), ミ (Katakana U+30DF),
-    //    • (bullet U+2022), ・ (U+30FB), ₨, 〒, ‡, †
+  parsePaymentText(rawText: string, heroHints: number[] = []): ExtractedPaymentDetails {
+    // 1. Normalize unicode whitespace & common OCR misreads of ₹ and Indian numbers
     let normalizedText = rawText
       .replace(/\r\n/g, '\n')
       .replace(/[\u00A0\u200B\u200C\u200D\uFEFF]/g, ' ')
       .replace(/[₹₨]/g, '₹');
 
-    // Normalize Rs / Rs. / INR / inr before a number to ₹
-    normalizedText = normalizedText.replace(/\b(?:rs\.?|inr)\s*([0-9])/gi, '₹$1');
-
-    // Convert OCR-corrupted rupee glyphs (·, ミ, ・, 〒, ‡, †, •, *, ~, =, ^, ¢, €, ¥, £, ₽, ?) directly before amounts into ₹
-    // Also lowercase/uppercase z/Z or R/F/T/p directly before a number when looking like rupee
+    // Fix OCR misreading comma as dot in thousands like "₹15.000" or "1.50.000"
+    normalizedText = normalizedText.replace(/(\d)\.(\d{3})(?!\d)/g, '$1,$2');
+    // Fix OCR inserting space after comma like "1, 25, 000" -> "1,25,000"
+    normalizedText = normalizedText.replace(/(?<=\d),\s+(?=\d{2,3}\b)/g, ',');
+    // Fix OCR separating thousands by space after currency like "₹ 15 000"
     normalizedText = normalizedText.replace(
-      /(^|[\s\n])([·・ミ〒‡†•*~=^¢€¥£₽?]|(?:[zZRFTrp])\s*)([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]{2,7}(?:\.[0-9]{1,2})?)(?!\s*(?:s\b|sec|second|%|am\b|pm\b|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|:|\/|-|\d{2}))/gim,
+      /(₹|Rs\.?|INR)\s*(\d{1,3})\s+(\d{3})\b/gi,
+      '$1$2,$3'
+    );
+    // Normalize Rs / Rs. / INR / Devanagari रु. / र directly before numbers to ₹
+    normalizedText = normalizedText.replace(/\b(?:rs\.?|inr)\s*([0-9])/gi, '₹$1');
+    normalizedText = normalizedText.replace(/(^|[\s\n])(?:रु\.?|र)\s*([0-9])/gm, '$1₹$2');
+
+    // Convert OCR-corrupted rupee symbol glyphs (·, ・, ミ, 〒, ‡, †, •, *, ~, =, ^, ¢, €, ¥, £, ₽, ?) directly before numbers into ₹
+    // NOTE: Strictly excludes ASCII letters (r/t/p/f/z) so IDs like T2611... or R123 are never corrupted!
+    normalizedText = normalizedText.replace(
+      /(^|[\s\n])([·・ミ〒‡†•*~=^¢€¥£₽?])\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]{2,7}(?:\.[0-9]{1,2})?)(?!\s*(?:s\b|sec|second|%|am\b|pm\b|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|:|\/|-|\d{2}))/gim,
       '$1₹$3'
     );
 
@@ -399,7 +588,7 @@ export const ocrService = {
     const lowerText = normalizedText.toLowerCase();
 
     // =========================================================================
-    // 1. DETECT PAYMENT APP (Priority order prevents false cross-app matches)
+    // 1. DETECT PAYMENT APP
     // =========================================================================
     if (
       lowerText.includes('payments on whatsapp') ||
@@ -422,7 +611,7 @@ export const ocrService = {
       paymentAppName = 'PhonePe';
     } else if (
       lowerText.includes('paytm') ||
-      lowerText.includes('раутт') || // Cyrillic OCR misread of stylized Paytm logo
+      lowerText.includes('раутт') ||
       /\bpaym\b/i.test(normalizedText) ||
       (lowerText.includes('money sent successfully') && lowerText.includes('upi ref no'))
     ) {
@@ -430,7 +619,8 @@ export const ocrService = {
     } else if (
       lowerText.includes('google pay') ||
       lowerText.includes('gpay') ||
-      lowerText.includes('google transaction id')
+      lowerText.includes('google transaction id') ||
+      /\bcicag/i.test(normalizedText)
     ) {
       paymentAppName = 'Google Pay';
     } else if (lowerText.includes('axis bank')) {
@@ -449,6 +639,14 @@ export const ocrService = {
       paymentAppName = 'MobiKwik';
     } else if (lowerText.includes('bharatpe')) {
       paymentAppName = 'BharatPe';
+    } else if (lowerText.includes('slice')) {
+      paymentAppName = 'Slice';
+    } else if (lowerText.includes('jupiter')) {
+      paymentAppName = 'Jupiter';
+    } else if (lowerText.includes('payzapp')) {
+      paymentAppName = 'PayZapp';
+    } else if (lowerText.includes('airtel payments')) {
+      paymentAppName = 'Airtel Payments Bank';
     } else if (/\bneft\b/i.test(normalizedText)) {
       paymentAppName = 'Bank NEFT';
     } else if (/\bimps\b/i.test(normalizedText)) {
@@ -462,6 +660,7 @@ export const ocrService = {
       lowerText.includes('icici') ||
       lowerText.includes('kotak') ||
       lowerText.includes('state bank of india') ||
+      lowerText.includes('bank of baroda') ||
       lowerText.includes('bank of india')
     ) {
       paymentAppName = 'Bank UPI / Transfer';
@@ -486,144 +685,202 @@ export const ocrService = {
     // 3. HIGH-ACCURACY SCORED AMOUNT EXTRACTION
     // =========================================================================
     const candidates: AmountCandidate[] = [];
-    const addCandidate = (rawNum: string, score: number, line: string, source: string) => {
+    const addCandidate = (
+      rawNum: string,
+      score: number,
+      line: string,
+      source: string,
+      explicitCurrency: boolean
+    ) => {
       if (isNoiseNumber(rawNum, line)) return;
       const val = parseIndianNumber(rawNum);
       if (val !== null) {
         let adjustedScore = score;
         if (rawNum.includes(',')) adjustedScore += 15;
-        if (/\.\d{2}$/.test(rawNum)) adjustedScore += 12;
+        if (/\.\d{2}$/.test(rawNum)) adjustedScore += 10;
         if (val < 10 && score < 95) adjustedScore -= 25;
-        candidates.push({ value: val, score: adjustedScore, source });
+        // Hero font height boost from ML Kit spatial analysis
+        if (heroHints.some((h) => Math.abs(h - val) < 0.01)) {
+          adjustedScore += 35;
+        }
+        candidates.push({ value: val, score: adjustedScore, source, explicitCurrency });
       }
     };
 
-    // Pass A: Explicit currency symbol anywhere (₹, Rs., Rs, INR, ¥, €, £) — now includes normalized · & ミ!
-    const currencyGlobalRegex =
-      /(?:₹|Rs\.?|INR|¥|€|£)\s*[\n]?\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/gi;
-    let m: RegExpExecArray | null;
-    while ((m = currencyGlobalRegex.exec(normalizedText)) !== null) {
-      const surrounding = normalizedText.slice(
-        Math.max(0, m.index - 25),
-        Math.min(normalizedText.length, m.index + m[0].length + 25)
-      );
-      const isRewardOrCashback = /cashback|reward|scratch|off|discount|fee|charge|gst|convenience/i.test(
-        surrounding
-      );
-      addCandidate(m[1], isRewardOrCashback ? 35 : 120, surrounding, 'explicit-currency');
+    // Pass A: Line-by-line explicit currency symbol scan (checks FULL line + prevLine for Balance/Cashback filtering)
+    const currencyLineRegex =
+      /(?:₹|Rs\.?|INR|¥|€|£)\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/gi;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const prevLine = i > 0 ? lines[i - 1] : '';
+      const isPromoOrBal = isPromoOrBalanceLine(`${prevLine} ${line}`);
+      let m: RegExpExecArray | null;
+      currencyLineRegex.lastIndex = 0;
+      while ((m = currencyLineRegex.exec(line)) !== null) {
+        addCandidate(
+          m[1],
+          isPromoOrBal ? 12 : 120,
+          line,
+          'explicit-currency',
+          !isPromoOrBal
+        );
+      }
     }
 
-    // Pass B: Amount written in words (e.g. "Rupees One Thousand Nine Hundred Ninety Nine Only")
+    // Pass B: Amount written in words (e.g. "Rupees Fifteen Thousand Only")
     const wordsAmount = parseRupeesInWords(normalizedText);
     if (wordsAmount !== null) {
-      candidates.push({ value: wordsAmount, score: 110, source: 'rupees-in-words' });
+      candidates.push({
+        value: wordsAmount,
+        score: 115,
+        source: 'rupees-in-words',
+        explicitCurrency: true,
+      });
     }
 
     // Pass C: Contextual line-by-line scanning
     const amountLabelRegex =
-      /\b(?:total\s*amount|bill\s*amount|paid\s*amount|transfer(?:red)?\s*amount|amount\s*paid|net\s*amount|you\s*paid|amount|debited|transferred|sum\s*of|received|paid|sent|payment\s*of|transfer\s*of|payment\s*to|paid\s*to|transfer\s*to)\b/i;
+      /\b(?:total\s*amount|bill\s*amount|paid\s*amount|transfer(?:red)?\s*amount|amount\s*paid|net\s*amount|you\s*paid|amount|debited|transferred|sum\s*of|received|paid|sent|payment\s*of|transfer\s*of|payment\s*to|paid\s*to|transfer\s*to|to\s+[a-z])\b/i;
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const prevLine = i > 0 ? lines[i - 1] : '';
+      const prev2Line = i > 1 ? lines[i - 2] : '';
       const nextLine = i < lines.length - 1 ? lines[i + 1] : '';
 
-      // Skip duration lines ("Paid in 1.51s", "Paid in 1.76 Seconds") and promo/cashback lines
       if (/paid\s+in\b/i.test(line)) continue;
-      if (/cashback|reward|offer|earn|discount|points|interest\s+rate/i.test(line)) continue;
+      if (isPromoOrBalanceLine(line)) continue;
 
-      // C1. Labeled amount on same line
+      // C1. Labeled amount on same line (e.g. "Amount: 15,000" or "Paid to ABC   15,000")
       const sameLineLabeled = line.match(
-        /(?:total\s*amount|bill\s*amount|paid\s*amount|amount\s*paid|you\s*paid|amount|debited|transferred|total|paid|sent|payment\s*of|transfer\s*of)\s*[:=\-]?\s*(?:₹|Rs\.?|INR|¥|€|£|[RFT?r])?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]{2,7}(?:\.[0-9]{1,2})?)\b/i
+        /(?:total\s*amount|bill\s*amount|paid\s*amount|amount\s*paid|you\s*paid|amount|debited|transferred|total|paid|sent|payment\s*of|transfer\s*of)\s*[:=\-]?\s*(?:₹|Rs\.?|INR|¥|€|£)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]{2,7}(?:\.[0-9]{1,2})?)\s*(?:\/-)?\b/i
       );
-      if (sameLineLabeled && sameLineLabeled[1]) {
-        addCandidate(sameLineLabeled[1], 105, line, 'labeled-same-line');
+      if (sameLineLabeled && sameLineLabeled[1] && !isPromoOrBalanceLine(prevLine)) {
+        const hasCurr = /(?:₹|Rs\.?|INR)/i.test(sameLineLabeled[0]);
+        addCandidate(sameLineLabeled[1], hasCurr ? 120 : 105, line, 'labeled-same-line', hasCurr);
       }
 
       // C2. Hero standalone numeric line (with or without currency symbol, with or without /-)
       const heroLine = line.match(
-        /^(?:₹|Rs\.?|INR|¥|€|£|₽|[RFTtr?]|2\s+)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]{2,7}(?:\.[0-9]{1,2})?)\s*(?:\/-)?$/i
+        /^(?:[+\-]\s*)?(?:₹|Rs\.?|INR|¥|€|£|₽)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]{2,7}(?:\.[0-9]{1,2})?)\s*(?:\/-)?$/i
       );
       if (heroLine && heroLine[1]) {
-        const isTopStatusBarNoise = i < 2 && heroLine[1].length <= 2;
-        if (!isTopStatusBarNoise) {
+        const isTopStatusBarNoise = i < 2 && heroLine[1].replace(/[^0-9]/g, '').length <= 2;
+        if (!isTopStatusBarNoise && !isPromoOrBalanceLine(prevLine)) {
           const nearContext =
             amountLabelRegex.test(prevLine) ||
+            amountLabelRegex.test(prev2Line) ||
             amountLabelRegex.test(nextLine) ||
-            /successful|completed|paid|sent|debited|payment\s*details|money\s*sent|transferred|payment\s*to/i.test(prevLine) ||
-            /successful|completed|paid|rupees|bank|utr|pay\s*again|split|view\s*details/i.test(nextLine);
+            /successful|completed|paid|sent|debited|payment\s*details|money\s*sent|transferred|payment\s*to/i.test(
+              `${prev2Line} ${prevLine}`
+            ) ||
+            /successful|completed|paid|rupees|bank|utr|pay\s*again|split|view\s*details|from\b/i.test(
+              nextLine
+            );
           const hasCommaOrDecimal =
             heroLine[1].includes(',') || heroLine[1].includes('.');
-          const isPrefixedWithCurrency = /^(?:₹|Rs\.?|INR|¥|€|£|₽)/i.test(line);
+          const isPrefixedWithCurrency = /^(?:[+\-]\s*)?(?:₹|Rs\.?|INR|¥|€|£|₽)/i.test(line);
           const score = isPrefixedWithCurrency
-            ? 115
+            ? 120
             : nearContext
             ? 98
             : hasCommaOrDecimal
             ? 82
-            : 60;
-          addCandidate(heroLine[1], score, line, 'hero-amount');
+            : 58;
+          addCandidate(heroLine[1], score, line, 'hero-amount', isPrefixedWithCurrency);
         }
       }
     }
 
+    // Pass D: Direct Hero spatial hints if regexes missed any standalone Hero line
+    for (const hVal of heroHints) {
+      if (!candidates.some((c) => Math.abs(c.value - hVal) < 0.01)) {
+        candidates.push({
+          value: hVal,
+          score: 108,
+          source: 'mlkit-hero-frame',
+          explicitCurrency: false,
+        });
+      }
+    }
+
+    let bestAmountScore = 0;
+    let hasExplicitCurrency = false;
+
     if (candidates.length > 0) {
+      // Frequency consensus boost: if the same numeric amount appears in 2+ distinct signals, boost it!
+      const countByValue = new Map<number, number>();
+      for (const c of candidates) {
+        if (c.score >= 50) {
+          const k = Math.round(c.value * 100);
+          countByValue.set(k, (countByValue.get(k) || 0) + 1);
+        }
+      }
+      for (const c of candidates) {
+        const freq = countByValue.get(Math.round(c.value * 100)) || 1;
+        if (freq >= 2 && c.score >= 50) {
+          c.score += Math.min(25, (freq - 1) * 15);
+        }
+      }
+
       candidates.sort((a, b) => b.score - a.score || b.value - a.value);
       const best = candidates[0];
       amountPaise = rupeesToPaise(best.value);
       amountFormatted = formatPaiseToINR(amountPaise);
+      bestAmountScore = best.score;
+      hasExplicitCurrency =
+        best.explicitCurrency ||
+        candidates.some((c) => Math.abs(c.value - best.value) < 0.01 && c.explicitCurrency);
     }
 
     // =========================================================================
-    // 4. HIGH-ACCURACY MULTILINE UTR / TRANSACTION REFERENCE EXTRACTION
+    // 4. HIGH-ACCURACY UTR / TRANSACTION REFERENCE EXTRACTION
     // =========================================================================
-    // Helper: repairs single-char OCR digit confusions inside explicitly labeled numeric UTRs
     const repairNumericRef = (raw: string): string => {
-      const cleaned = raw
+      return raw
         .replace(/[\s\-]/g, '')
         .replace(/[Oo]/g, '0')
         .replace(/[Il|]/g, '1')
         .replace(/[^0-9]/g, '');
-      return cleaned.length >= 12 ? cleaned.slice(0, 12) : cleaned;
     };
 
-    // Priority 1: Explicit 12-digit UTR / UPI Ref / LIPI Ref / RRN across all payment apps
-    const explicitUtrRegexes = [
-      /\b(?:UTR(?:\s*No\.?|\s*Number)?|(?:UPI|LIPI|UP1)\s*Ref(?:erence)?\s*(?:No\.?|ID|Number|Num)?|(?:UPI|LIPI|UP1)\s*transaction\s*(?:ID|No\.?)|RRN(?:\s*No\.?)?|IMPS\s*Ref(?:erence)?\s*(?:No\.?)?|NEFT\s*Ref(?:erence)?\s*(?:No\.?)?|Bank\s*Ref(?:erence)?\s*(?:No\.?|ID|Number)?|Transaction\s*Ref(?:erence)?\s*(?:No\.?|ID|Number)?|Txn\s*Ref(?:erence)?\s*(?:No\.?|ID|Number)?|Ref(?:erence)?\s*(?:No\.?|ID|Number)?|Chq[\/\s]*Ref\s*No\.?|Journal\s*(?:No\.?|Number)|Approval\s*(?:Code|Ref))\s*[:#\-\.\s]*\n?\s*([0-9OoIl|]{12}|[0-9OoIl|]{4}[\s\-][0-9OoIl|]{4}[\s\-][0-9OoIl|]{4}|[0-9OoIl|]{3,6}[\s\-][0-9OoIl|]{3,6}(?:[\s\-][0-9OoIl|]{3,6})?|[0-9OoIl|]{10,18})(?![0-9])/i,
-    ];
+    // Priority 1: Explicit 11-18 digit UTR / UPI Ref / RRN across all payment apps
+    const explicitUtrRegex =
+      /\b(?:UTR(?:\s*No\.?|\s*Number)?|(?:UPI|LIPI|UP1)\s*Ref(?:erence)?\s*(?:No\.?|ID|Number|Num)?|(?:UPI|LIPI|UP1)\s*transaction\s*(?:ID|No\.?)|RRN(?:\s*No\.?)?|IMPS\s*Ref(?:erence)?\s*(?:No\.?)?|NEFT\s*Ref(?:erence)?\s*(?:No\.?)?|Bank\s*Ref(?:erence)?\s*(?:No\.?|ID|Number)?|Transaction\s*Ref(?:erence)?\s*(?:No\.?|ID|Number)?|Txn\s*Ref(?:erence)?\s*(?:No\.?|ID|Number)?|Ref(?:erence)?\s*(?:No\.?|ID|Number)?|Chq[\/\s]*Ref\s*No\.?|Journal\s*(?:No\.?|Number)|Approval\s*(?:Code|Ref))\s*[:#\-\.\s]*\n?\s*([0-9OoIl|]{4}[\s\-]?[0-9OoIl|]{4}[\s\-]?[0-9OoIl|]{3,10}|[0-9OoIl|]{11,18})(?![0-9])/i;
 
-    for (const regex of explicitUtrRegexes) {
-      const match = normalizedText.match(regex);
-      if (match && match[1]) {
-        const clean = repairNumericRef(match[1]);
-        if (/^[0-9]{12}$/.test(clean)) {
-          utrNumber = clean;
-          upiRefNumber = clean;
-          break;
-        }
+    const p1Match = normalizedText.match(explicitUtrRegex);
+    if (p1Match && p1Match[1]) {
+      const clean = repairNumericRef(p1Match[1]);
+      if (clean.length >= 11 && clean.length <= 18 && !/^91[6-9][0-9]{9}$/.test(clean)) {
+        utrNumber = clean;
+        upiRefNumber = clean;
       }
     }
 
-    // Priority 2: Explicit Bank NEFT/RTGS/IMPS Reference ("Transaction reference no.- 2614770283", "Ref No: N321...", etc.)
+    // Priority 2: Explicit Alphanumeric Bank / IMPS / NEFT / RTGS / UTR Reference ("UTR: SBIN123456...", "Ref No: N321...")
     if (!utrNumber) {
       const bankRefMatch = normalizedText.match(
-        /\b(?:Transaction\s*ref(?:erence)?\s*(?:no\.?|number|id)?|Txn\s*Ref(?:erence)?\s*(?:no\.?|number|id)?|Ref(?:erence)?\s*(?:no\.?|number|id)|NEFT\s*Ref(?:erence)?\s*(?:no\.?)?|RTGS\s*Ref(?:erence)?\s*(?:no\.?)?)\s*[:#\-\.\s]*\n?\s*([A-Z]{0,6}[0-9]{8,18})(?![0-9])/i
+        /\b(?:UTR(?:\s*No\.?|\s*Number)?|UPI\s*Ref(?:erence)?\s*(?:No\.?|ID)?|IMPS\s*Ref(?:erence)?\s*(?:No\.?)?|NEFT\s*Ref(?:erence)?\s*(?:No\.?)?|RTGS\s*Ref(?:erence)?\s*(?:No\.?)?|Bank\s*Ref(?:erence)?\s*(?:No\.?|ID)?|Transaction\s*ref(?:erence)?\s*(?:no\.?|number|id)?|Txn\s*Ref(?:erence)?\s*(?:no\.?|number|id)?|Ref(?:erence)?\s*(?:no\.?|number|id))\s*[:#\-\.\s]*\n?\s*([A-Z]{1,8}[A-Z0-9]{7,24})(?![A-Z0-9])/i
       );
-      if (bankRefMatch && bankRefMatch[1]) {
+      if (
+        bankRefMatch &&
+        bankRefMatch[1] &&
+        /[0-9]{4,}/.test(bankRefMatch[1]) &&
+        !/^(?:successful|completed|pending|transaction|reference)$/i.test(bankRefMatch[1])
+      ) {
         utrNumber = bankRefMatch[1].trim();
         upiRefNumber = utrNumber;
       }
     }
 
-    // Priority 3: Explicit "Transaction ID" / "UPI Ref" / "UTR" multiline window (handles 2-column layouts like BHIM, WhatsApp Pay, GPay!)
+    // Priority 3: Multiline window around Transaction ID / UPI Ref / UTR labels (works with 2-col spatial rows too)
     if (!utrNumber) {
       for (let i = 0; i < lines.length; i++) {
         if (
-          /\b(?:UTR|UIR|UPI\s*Ref|LIPI\s*Ref|UPI\s*transaction|Transaction\s*ID|Txn\s*ID|Txn\s*No|Transaction\s*No|Reference\s*(?:No|ID|Number)|Ref\s*No|RRN|Order\s*ID|Bank\s*Ref)\b/i.test(
+          /\b(?:UTR|UIR|UPI\s*Ref|LIPI\s*Ref|UPI\s*transaction|Transaction\s*ID|Txn\s*ID|Txn\s*No|Transaction\s*No|Reference\s*(?:No|ID|Number)|Ref\s*No|RRN|Order\s*ID|Bank\s*Ref|Transfer\s*ID|Payment\s*ID)\b/i.test(
             lines[i]
           )
         ) {
-          // Check same line + up to 3 lines below (handles 2-column layouts like BHIM "Transaction ID\nDate & Time\n105010452488")
           const windowText = [
             lines[i],
             lines[i + 1] || '',
@@ -631,13 +888,14 @@ export const ocrService = {
             lines[i + 3] || '',
           ].join(' ');
 
-          // Prefer 10-16 digit numeric ref (tolerating glued copy-icon char like 105010452488D)
-          const idDigits = windowText.match(/(?<![0-9])([0-9]{4}[\s\-]?[0-9]{4}[\s\-]?[0-9]{2,6}|[0-9]{12})(?![0-9])/);
+          const idDigits = windowText.match(
+            /(?<![0-9])([0-9OoIl|]{4}[\s\-]?[0-9OoIl|]{4}[\s\-]?[0-9OoIl|]{3,8}|[0-9OoIl|]{11,16})(?![0-9])/
+          );
           if (idDigits && idDigits[1]) {
             const clean = repairNumericRef(idDigits[1]);
-            if (clean.length >= 10 && clean.length <= 16 && !/^91[6-9][0-9]{9}$/.test(clean)) {
-              utrNumber = clean.length >= 12 ? clean.slice(0, 12) : clean;
-              upiRefNumber = utrNumber;
+            if (clean.length >= 11 && clean.length <= 16 && !/^91[6-9][0-9]{9}$/.test(clean)) {
+              utrNumber = clean;
+              upiRefNumber = clean;
               break;
             }
           }
@@ -645,7 +903,7 @@ export const ocrService = {
       }
     }
 
-    // Priority 4: Standalone 12-digit numeric fallback (STRICTLY excluding Bank Account numbers & 91-phones, tolerating glued copy-icon!)
+    // Priority 4: Standalone 12-digit numeric fallback (excluding phones & bank A/C lines)
     if (!utrNumber) {
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -658,7 +916,9 @@ export const ocrService = {
         ) {
           continue;
         }
-        const m12 = line.match(/(?<![0-9])([0-9OoIl|]{4}[\s\-]?[0-9OoIl|]{4}[\s\-]?[0-9OoIl|]{4}|[0-9OoIl|]{12})(?![0-9])/);
+        const m12 = line.match(
+          /(?<![0-9])([0-9OoIl|]{4}[\s\-]?[0-9OoIl|]{4}[\s\-]?[0-9OoIl|]{4}|[0-9OoIl|]{12})(?![0-9])/
+        );
         if (m12 && m12[1]) {
           const clean = repairNumericRef(m12[1]);
           if (/^91[6-9][0-9]{9}$/.test(clean) || /^[6-9][0-9]{9}$/.test(clean)) continue;
@@ -672,10 +932,10 @@ export const ocrService = {
     }
 
     // =========================================================================
-    // 5. TRANSACTION ID (Alphanumeric PhonePe T..., GPay CICAg..., Order ID...)
+    // 5. TRANSACTION ID (PhonePe T..., GPay CICAg..., Order ID...)
     // =========================================================================
     const txnIdMatch = normalizedText.match(
-      /\b(?:PhonePe\s*Transaction\s*ID|Google\s*transaction\s*ID|Transaction\s*ID|Txn\s*ID|Payment\s*ID|Order\s*ID)\s*[:#\-\s]*\n?\s*([A-Z]?[A-Za-z0-9_-]{8,36})\b/i
+      /\b(?:PhonePe\s*Transaction\s*ID|Google\s*transaction\s*ID|Transaction\s*ID|Txn\s*ID|Payment\s*ID|Order\s*ID|Transfer\s*ID)\s*[:#\-\s]*\n?\s*([A-Z]?[A-Za-z0-9_-]{8,36})\b/i
     );
     if (
       txnIdMatch &&
@@ -685,7 +945,6 @@ export const ocrService = {
       )
     ) {
       transactionId = txnIdMatch[1].trim();
-      // If no numeric UTR was visible on receipt, use the real alphanumeric Transaction ID as ref
       if (!utrNumber && /[0-9]{4,}/.test(transactionId)) {
         utrNumber = transactionId;
         upiRefNumber = transactionId;
@@ -695,7 +954,7 @@ export const ocrService = {
     }
 
     // =========================================================================
-    // 6. UPI ID (VPA) — also handles wrapped lines like "9033437447-2\n@axl"
+    // 6. UPI ID (VPA)
     // =========================================================================
     const unwrappedForUpi = normalizedText.replace(/\n\s*@/g, '@');
     const upiMatches = unwrappedForUpi.matchAll(
@@ -711,9 +970,8 @@ export const ocrService = {
     }
 
     // =========================================================================
-    // 7. RECEIVER & SENDER NAME (Single-line + Multiline + Receipt Phrasing)
+    // 7. RECEIVER & SENDER NAME
     // =========================================================================
-    // Special WhatsApp / BHIM sentence patterns
     const receivedByMatch = normalizedText.match(
       /(?:Payment\s*received\s*by|Payment\s*should\s*now\s*be\s*in)\s+([A-Za-z][A-Za-z\s.&]{2,45}?)(?:'s\s+bank|\n\n|Hide\s+details|$)/i
     );
@@ -764,7 +1022,7 @@ export const ocrService = {
     }
 
     // =========================================================================
-    // 8. DATE & TIME (Handles "18-Nov-2026", "16 Nov '26", "7th Nov 26", etc.)
+    // 8. DATE & TIME
     // =========================================================================
     const datePatterns = [
       /\b(\d{1,2}(?:st|nd|rd|th)?[\s\-]+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?[\s\-]+'?\d{2,4})\b/i,
@@ -803,33 +1061,16 @@ export const ocrService = {
     let confidencePoints = 0;
     const missingFields: string[] = [];
 
-    if (amountPaise !== null) {
-      confidencePoints += 35;
-    } else {
-      missingFields.push('Transaction Amount');
-    }
+    if (amountPaise !== null) confidencePoints += 35;
+    else missingFields.push('Transaction Amount');
 
-    if (utrNumber !== null) {
-      confidencePoints += 30;
-    } else {
-      missingFields.push('UTR / Reference Number');
-    }
+    if (utrNumber !== null) confidencePoints += 30;
+    else missingFields.push('UTR / Reference Number');
 
-    if (paymentStatus !== null) {
-      confidencePoints += 10;
-    }
-
-    if (receiverName !== null || senderName !== null) {
-      confidencePoints += 10;
-    }
-
-    if (transactionDate !== null || transactionTime !== null) {
-      confidencePoints += 10;
-    }
-
-    if (paymentAppName !== null || upiId !== null) {
-      confidencePoints += 5;
-    }
+    if (paymentStatus !== null) confidencePoints += 10;
+    if (receiverName !== null || senderName !== null) confidencePoints += 10;
+    if (transactionDate !== null || transactionTime !== null) confidencePoints += 10;
+    if (paymentAppName !== null || upiId !== null) confidencePoints += 5;
 
     const ocrConfidence = Math.min(100, confidencePoints);
     const isComplete = amountPaise !== null && utrNumber !== null;
@@ -852,6 +1093,8 @@ export const ocrService = {
       rawText: normalizedText,
       isComplete,
       missingFields,
+      amountScore: bestAmountScore,
+      hasExplicitCurrency,
     };
   },
 
@@ -902,10 +1145,11 @@ export const ocrService = {
   },
 
   /**
-   * Main High-Reliability OCR processing pipeline:
-   * 1. Uses pre-captured base64 (from ImagePicker base64:true) or reads file cleanly.
-   * 2. Tries Native ML Kit (standalone APK) -> Server-side OCR API (/api/admin/ocr/scan) -> Direct urlencoded fallback.
-   * 3. Parses Indian UPI / Bank receipts with 100% tuned patterns.
+   * Multi-Engine High-Reliability OCR Pipeline:
+   * 1. Normalizes large PNG/camera images into a crisp <=1200px JPEG cache file (<400KB).
+   * 2. Runs Native ML Kit with spatial row reconstruction & Hero font-size detection.
+   * 3. Whenever explicit ₹ currency or UTR isn't confirmed by ML Kit alone, ALSO runs
+   *    server-side/cloud dual-engine OCR and merges strongest detections.
    */
   async processScreenshot(
     imageUri: string,
@@ -917,56 +1161,100 @@ export const ocrService = {
     isDuplicateHash?: boolean;
     scanError?: string;
   }> {
-    let base64 = knownBase64
+    const cleanKnownBase64 = knownBase64
       ? knownBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '').trim()
       : '';
 
-    if (!base64 && imageUri) {
+    let origBase64 = cleanKnownBase64;
+    if (!origBase64 && imageUri) {
       try {
-        base64 = await FileSystem.readAsStringAsync(imageUri, {
+        origBase64 = await FileSystem.readAsStringAsync(imageUri, {
           encoding: FileSystem.EncodingType.Base64,
         });
       } catch (e) {
-        console.warn('Could not read image base64 from URI:', e);
+        console.warn('Could not read original image base64:', e);
       }
     }
 
+    // Prepare normalized JPEG (guarantees ML Kit handles content:// URIs & OCR.space stays < 1024 KB)
+    const normalizedImg = imageUri ? await prepareNormalizedJpeg(imageUri) : null;
+    const uploadBase64 = normalizedImg?.base64 || origBase64;
+    const mlKitUri = normalizedImg?.cacheUri || imageUri;
+
     let hash = '';
-    if (base64) {
+    if (origBase64) {
       hash = await Crypto.digestStringAsync(
         Crypto.CryptoDigestAlgorithm.SHA256,
-        base64
+        origBase64
+      );
+    } else if (uploadBase64) {
+      hash = await Crypto.digestStringAsync(
+        Crypto.CryptoDigestAlgorithm.SHA256,
+        uploadBase64
       );
     } else {
       hash = await this.computeImageHash(imageUri);
     }
 
-    // 1. Primary (APK / Dev Build): Native ML Kit
+    // 1. Primary (APK / Dev Build): Native ML Kit with Spatial Block & Hero Font Height Analysis
     let mlKitParsed: ExtractedPaymentDetails | null = null;
     try {
       if (NativeTextRecognition && typeof NativeTextRecognition.recognize === 'function') {
-        const result = await NativeTextRecognition.recognize(imageUri);
-        if (result && result.text && result.text.trim().length > 0) {
-          const parsed = this.parsePaymentText(result.text.trim());
-          if (parsed.amountPaise !== null && (parsed.utrNumber !== null || parsed.transactionId !== null)) {
-            return { hash, extracted: parsed };
+        let result = await NativeTextRecognition.recognize(mlKitUri);
+        if ((!result || !result.text?.trim()) && mlKitUri !== imageUri) {
+          result = await NativeTextRecognition.recognize(imageUri);
+        }
+        // Fallback to Devanagari script if Latin returned nothing
+        if ((!result || !result.text?.trim()) && TextRecognitionScriptEnum?.DEVANAGARI) {
+          result = await NativeTextRecognition.recognize(
+            mlKitUri,
+            TextRecognitionScriptEnum.DEVANAGARI
+          );
+        }
+
+        if (result && (result.text?.trim() || result.blocks?.length)) {
+          const layout = extractSpatialLayout(result.blocks || []);
+          const rawParsed = result.text?.trim()
+            ? this.parsePaymentText(result.text.trim(), layout.heroNumbers)
+            : null;
+          const spatialParsed = layout.spatialText
+            ? this.parsePaymentText(layout.spatialText, layout.heroNumbers)
+            : null;
+
+          if (rawParsed && spatialParsed) {
+            mlKitParsed = mergeExtracted(spatialParsed, rawParsed);
+          } else {
+            mlKitParsed = spatialParsed || rawParsed;
           }
-          mlKitParsed = parsed;
+
+          // Fast return ONLY when ML Kit clearly confirmed BOTH explicit ₹ amount AND UTR/TxnID
+          if (
+            mlKitParsed &&
+            mlKitParsed.amountPaise !== null &&
+            mlKitParsed.hasExplicitCurrency &&
+            mlKitParsed.utrNumber !== null
+          ) {
+            return { hash, extracted: mlKitParsed };
+          }
         }
       }
     } catch {
-      // Fall through to backend OCR
+      // Fall through to Cloud OCR
     }
 
-    // 2. Primary (Expo Go / Mobile): Reliable Server-Side OCR Proxy
-    if (base64) {
-      const { mime, filetype } = detectImageFormat(base64, mimeType || imageUri);
+    // 2. Server-Side / Cloud Dual-Engine OCR (Reads stylized ₹ symbols and missing columns)
+    if (uploadBase64) {
+      const uploadFormat = normalizedImg
+        ? { mime: 'image/jpeg', filetype: 'JPG' }
+        : detectImageFormat(uploadBase64, mimeType || imageUri);
 
       try {
-        const serverRes = await adminApi.scanReceiptOcr(base64, mime);
+        const serverRes = await adminApi.scanReceiptOcr(uploadBase64, uploadFormat.mime);
         if (serverRes.success && serverRes.rawText) {
-          const parsed = this.parsePaymentText(serverRes.rawText);
-          const finalExtracted = mlKitParsed ? mergeExtracted(mlKitParsed, parsed) : parsed;
+          const serverParsed = this.parsePaymentText(serverRes.rawText);
+          const finalExtracted = mlKitParsed
+            ? mergeExtracted(mlKitParsed, serverParsed)
+            : serverParsed;
           return {
             hash: serverRes.hash || hash,
             extracted: finalExtracted,
@@ -979,34 +1267,34 @@ export const ocrService = {
         console.warn('Server OCR unreachable, trying direct fallback:', err);
       }
 
-      // If server OCR failed but Native ML Kit got text on-device, return ML Kit result!
-      if (mlKitParsed && (mlKitParsed.amountPaise !== null || mlKitParsed.utrNumber !== null || mlKitParsed.rawText)) {
-        return { hash, extracted: mlKitParsed };
-      }
-
-      // 3. Direct Client Fallback (URL-encoded POST — safe on Android React Native)
-      const textEngine2 = await callOcrSpace(base64, mime, filetype, '2');
+      // 3. Direct Client Fallback (OCR.space Engine 2 -> Engine 1)
+      const textEngine2 = await callOcrSpace(
+        uploadBase64,
+        uploadFormat.mime,
+        uploadFormat.filetype,
+        '2'
+      );
       const parsedEngine2 = this.parsePaymentText(textEngine2);
 
-      if (parsedEngine2.amountPaise !== null && parsedEngine2.utrNumber !== null) {
-        return { hash, extracted: parsedEngine2 };
-      }
+      let merged = mlKitParsed ? mergeExtracted(mlKitParsed, parsedEngine2) : parsedEngine2;
 
-      const textEngine1 = await callOcrSpace(base64, mime, filetype, '1');
-      const parsedEngine1 = this.parsePaymentText(textEngine1);
-
-      let merged = mergeExtracted(parsedEngine2, parsedEngine1);
-      if (mlKitParsed) {
-        merged = mergeExtracted(mlKitParsed, merged);
+      if (merged.amountPaise === null || merged.utrNumber === null || !merged.hasExplicitCurrency) {
+        const textEngine1 = await callOcrSpace(
+          uploadBase64,
+          uploadFormat.mime,
+          uploadFormat.filetype,
+          '1'
+        );
+        const parsedEngine1 = this.parsePaymentText(textEngine1);
+        merged = mergeExtracted(merged, parsedEngine1);
       }
 
       return {
         hash,
         extracted: merged,
-        scanError:
-          !merged.rawText
-            ? 'Could not extract text from image. Please ensure screenshot is clear.'
-            : undefined,
+        scanError: !merged.rawText
+          ? 'Could not extract text from image. Please ensure screenshot is clear.'
+          : undefined,
       };
     }
 

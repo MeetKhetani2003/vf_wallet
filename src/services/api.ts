@@ -313,6 +313,8 @@ export const adminApi = {
     clientId: string,
     data: {
       amountPaise: number;
+      bonusPercentage?: number;
+      manualBonusPercentage?: number;
       clientName?: string;
       clientPhone?: string;
       utr?: string;

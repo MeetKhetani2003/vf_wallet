@@ -4,8 +4,6 @@ import { AuthenticatedRequest } from '../middleware/auth';
 import { Role, TransactionType, TransactionStatus } from '@prisma/client';
 import { isClientRole } from '../utils/permissions';
 import {
-  getRunningDailyBonusRate,
-  setRunningDailyBonusRate,
   setRunningDailySettings,
   getTodayDateString,
 } from '../utils/dailyBonus';
@@ -254,28 +252,26 @@ export const createClientDeposit = async (
       }
     }
 
-    // 3. Determine effective bonus percentage & calculate bonus points (can be 0%)
-    const dailyBonusInfo = await getRunningDailyBonusRate();
+    // 3. Manual deposit bonus ONLY (no automatic daily bonus or client auto-bonus).
+    // If bonus is not given while depositing, count it as 0%.
+    const rawManualRate =
+      req.body.manualBonusPercentage !== undefined
+        ? req.body.manualBonusPercentage
+        : req.body.bonusPercentage;
+    const parsedManualRate =
+      rawManualRate !== undefined && rawManualRate !== null && rawManualRate !== ''
+        ? Number(rawManualRate)
+        : 0;
     const effectiveBonusRate =
-      client.bonusPercentage && client.bonusPercentage > 0
-        ? client.bonusPercentage
-        : dailyBonusInfo.isActive && dailyBonusInfo.percentage > 0
-        ? dailyBonusInfo.percentage
-        : 0.0; // Respects 0% / disabled daily bonus rate
+      !isNaN(parsedManualRate) && parsedManualRate > 0
+        ? Math.min(100, parsedManualRate)
+        : 0.0;
 
     const depositRupees = Math.round(parsedAmountPaise / 100);
     const bonusRupees = Math.round((depositRupees * effectiveBonusRate) / 100);
     const newDepositBonusPaise = bonusRupees * 100;
 
-    // Points Cycle Rule:
-    // If client had an active bonus in the current cycle that has not yet been deducted,
-    // that previous bonus is superseded/reverted so only the latest deposit's bonus remains active!
-    let previousBonusToRevertPaise = 0;
-    if (client.activeBonusPaise && client.activeBonusPaise > 0 && !client.isBonusDeductedInCycle) {
-      previousBonusToRevertPaise = client.activeBonusPaise;
-    }
-
-    const netPointsAddedPaise = parsedAmountPaise + newDepositBonusPaise - previousBonusToRevertPaise;
+    const netPointsAddedPaise = parsedAmountPaise + newDepositBonusPaise;
 
     // 4. AUTO-ACCEPT Atomic Transaction: Create APPROVED deposit & credit client points
     const [transaction, updatedClient] = await prisma.$transaction([
@@ -285,7 +281,7 @@ export const createClientDeposit = async (
           type: TransactionType.DEPOSIT,
           status: TransactionStatus.APPROVED,
           amountPaise: parsedAmountPaise, // Principal cash deposited
-          bonusPaise: newDepositBonusPaise, // Bonus points credited
+          bonusPaise: newDepositBonusPaise, // Manual bonus points credited (0 if none)
           cashPaidPaise: 0,
           withdrawablePaise: 0,
           utr: cleanUtr,
@@ -296,10 +292,8 @@ export const createClientDeposit = async (
             ...(typeof rawOcrData === 'object' ? rawOcrData : {}),
             notes: notes || undefined,
             bonusPercentageApplied: effectiveBonusRate,
-            dailyBonusDate: dailyBonusInfo.date,
-            previousBonusReplacedPaise: previousBonusToRevertPaise,
+            manualBonusRate: effectiveBonusRate,
             netPointsAddedPaise,
-            newActiveBonusPaise: newDepositBonusPaise,
             submissionSource: isOcrSubmission ? 'ocr' : 'manual',
           },
           processedByAdminId: req.user.userId,
@@ -325,7 +319,7 @@ export const createClientDeposit = async (
           totalBalancePaise: {
             increment: netPointsAddedPaise,
           },
-          activeBonusPaise: newDepositBonusPaise,
+          activeBonusPaise: 0,
           lastDepositAmountPaise: parsedAmountPaise,
           cycleWithdrawnPaise: 0,
           isBonusDeductedInCycle: false,
@@ -341,9 +335,10 @@ export const createClientDeposit = async (
 
     return res.status(201).json({
       success: true,
-      message: previousBonusToRevertPaise > 0
-        ? `Deposit credited! Added ${(parsedAmountPaise / 100).toLocaleString('en-IN')} Cash Points. Previous active bonus (${(previousBonusToRevertPaise / 100).toLocaleString('en-IN')} Points) was replaced with ${(newDepositBonusPaise / 100).toLocaleString('en-IN')} Points (${effectiveBonusRate}%). Total balance: ${(updatedClient.totalBalancePaise / 100).toLocaleString('en-IN')} Points.`
-        : `Deposit credited! Added ${(parsedAmountPaise / 100).toLocaleString('en-IN')} Points (Cash: ₹${(parsedAmountPaise / 100).toLocaleString('en-IN')} + ${effectiveBonusRate}% Bonus: ${(newDepositBonusPaise / 100).toLocaleString('en-IN')} Points) to ${updatedClient.name}. Total balance: ${(updatedClient.totalBalancePaise / 100).toLocaleString('en-IN')} Points.`,
+      message:
+        effectiveBonusRate > 0
+          ? `Deposit credited! Added ${(netPointsAddedPaise / 100).toLocaleString('en-IN')} Points (Cash: ₹${(parsedAmountPaise / 100).toLocaleString('en-IN')} + ${effectiveBonusRate}% Manual Bonus: ${(newDepositBonusPaise / 100).toLocaleString('en-IN')} Points) to ${updatedClient.name}. Total balance: ${(updatedClient.totalBalancePaise / 100).toLocaleString('en-IN')} Points.`
+          : `Deposit credited! Added ${(parsedAmountPaise / 100).toLocaleString('en-IN')} Points (Cash: ₹${(parsedAmountPaise / 100).toLocaleString('en-IN')}, Bonus: 0%) to ${updatedClient.name}. Total balance: ${(updatedClient.totalBalancePaise / 100).toLocaleString('en-IN')} Points.`,
       transaction: {
         ...transaction,
         bonusPercentage: effectiveBonusRate,
@@ -781,13 +776,13 @@ export const getDailyBonusConfig = async (
   res: Response
 ) => {
   try {
-    const dailyInfo = await getRunningDailyBonusRate();
     return res.status(200).json({
       success: true,
-      ...dailyInfo,
-      message: dailyInfo.isActive
-        ? `Today's running bonus rate is ${dailyInfo.percentage}%.`
-        : 'No bonus is currently active for today (0%).',
+      percentage: 0,
+      isActive: false,
+      date: getTodayDateString(),
+      isSetForToday: false,
+      message: 'Automatic daily bonus is disabled (0%). Bonus is added manually on deposit.',
     });
   } catch (error: any) {
     console.error('Error fetching daily bonus config:', error);

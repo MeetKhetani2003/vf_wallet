@@ -65,6 +65,7 @@ async function callOcrSpaceFromServer(
         if (parsedText && parsedText.length > 0) {
           return { text: parsedText };
         }
+        lastError = 'No text detected on image';
       } else {
         lastError = `HTTP ${response.status}`;
       }

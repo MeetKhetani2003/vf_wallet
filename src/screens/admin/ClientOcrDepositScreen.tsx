@@ -64,10 +64,8 @@ export const ClientOcrDepositScreen = () => {
   const [pickerVisible, setPickerVisible] = useState(false);
   const [clientSearch, setClientSearch] = useState('');
 
-  // Daily Running Bonus State (Day-based bonus set by Superadmin)
-  const [dailyBonusRate, setDailyBonusRate] = useState<number>(0);
-  const [isDailyBonusActive, setIsDailyBonusActive] = useState<boolean>(false);
-  const [todayBonusDate, setTodayBonusDate] = useState<string>('');
+  // Manual Deposit Bonus % (Defaults to 0% if not entered; NO automatic bonus)
+  const [manualBonusText, setManualBonusText] = useState('');
 
   // Inline Quick Client Creation State (Name + Phone)
   const [quickCreateVisible, setQuickCreateVisible] = useState(false);
@@ -95,19 +93,10 @@ export const ClientOcrDepositScreen = () => {
   // Submission State
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Sync live clients list & today's running bonus
+  // Sync live clients list
   const loadClients = useCallback(async () => {
     try {
-      const [usersRes, dailyRes] = await Promise.all([
-        adminApi.getUsers({ role: 'CLIENT' }),
-        adminApi.getDailyBonus(),
-      ]);
-
-      if (dailyRes.success) {
-        setDailyBonusRate(dailyRes.isActive ? dailyRes.percentage : 0);
-        setIsDailyBonusActive(Boolean(dailyRes.isActive));
-        if (dailyRes.date) setTodayBonusDate(dailyRes.date);
-      }
+      const usersRes = await adminApi.getUsers({ role: 'CLIENT' });
 
       if (usersRes.success && Array.isArray(usersRes.users)) {
         const mapped: User[] = usersRes.users.map((u: any) => ({
@@ -324,24 +313,20 @@ export const ClientOcrDepositScreen = () => {
     setExtracted(null);
     setIsDuplicateReceipt(false);
     setAmountText('');
+    setManualBonusText('');
     setUtrText('');
     setPaymentAppText('');
     setNotesText('');
   };
 
-  // Calculations for real-time auto-credit preview
-  // Day-based running bonus set by Superadmin applies automatically to deposits (0% if none set)
+  // Calculations for real-time manual bonus credit preview (0% by default if not entered)
   const numericAmount = parseFloat(amountText.replace(/,/g, '')) || 0;
   const amountPaise = numericAmount > 0 ? rupeesToPaise(numericAmount) : 0;
-  const hasClientCustomBonus = Boolean(
-    selectedClient?.bonusPercentage && selectedClient.bonusPercentage > 0
-  );
-  const effectiveBonusPct = hasClientCustomBonus
-    ? selectedClient!.bonusPercentage!
-    : isDailyBonusActive && dailyBonusRate > 0
-    ? dailyBonusRate
-    : 0.0;
-  const bonusPaise = Math.round((amountPaise * effectiveBonusPct) / 100);
+  const parsedManualBonus = parseFloat(manualBonusText.replace(/,/g, '').trim()) || 0;
+  const effectiveBonusPct =
+    parsedManualBonus > 0 ? Math.min(100, parsedManualBonus) : 0;
+  const depositRupees = Math.round(amountPaise / 100);
+  const bonusPaise = Math.round((depositRupees * effectiveBonusPct) / 100) * 100;
   const totalCreditPaise = amountPaise + bonusPaise;
 
   const handleQuickCreateClient = async () => {
@@ -360,7 +345,6 @@ export const ClientOcrDepositScreen = () => {
         name: quickClientName.trim(),
         phone: quickClientPhone.trim(),
         userType: 'CLIENT',
-        // Client specific bonus will NOT auto assign; daily running bonus applies dynamically
       });
 
       if (res.success && res.user) {
@@ -395,7 +379,7 @@ export const ClientOcrDepositScreen = () => {
         setQuickClientPhone('');
         Alert.alert(
           'Client Created & Selected! ✅',
-          `Created "${newClient.name}" (+91 ${newClient.phone}). Today's running bonus (${effectiveBonusPct}%) is now automatically applied.`
+          `Created "${newClient.name}" (+91 ${newClient.phone}).`
         );
       } else {
         Alert.alert('Client Creation Failed', res.error || 'Could not create client.');
@@ -433,20 +417,6 @@ export const ClientOcrDepositScreen = () => {
         return;
       }
 
-      if (!utrText.trim()) {
-        Alert.alert(
-          'UTR Not Detected ⚠️',
-          'OCR could not extract a valid UTR / Reference number from this receipt.\n\nScanned values cannot be modified in OCR mode. To enter reference details manually, please switch to Direct Deposit.',
-          canManual
-            ? [
-                { text: 'Cancel', style: 'cancel' },
-                { text: 'Switch to Direct Deposit', onPress: () => setMode('manual') },
-              ]
-            : [{ text: 'OK' }]
-        );
-        return;
-      }
-
       // Anti-tamper validation
       if (extracted?.amountPaise && extracted.amountPaise > 0 && extracted.amountPaise !== amountPaise) {
         Alert.alert(
@@ -466,6 +436,7 @@ export const ClientOcrDepositScreen = () => {
     try {
       const res = await adminApi.createClientDeposit(selectedClient.id, {
         amountPaise,
+        bonusPercentage: effectiveBonusPct,
         utr: utrText.trim() || undefined,
         imageHash: mode === 'ocr' ? imageHash || undefined : undefined,
         imageUrl: mode === 'ocr' ? imageUri || undefined : undefined,
@@ -543,30 +514,25 @@ export const ClientOcrDepositScreen = () => {
       />
 
       <View style={styles.content}>
-        {/* Auto-Accept & Running Bonus Banner */}
+        {/* Auto-Accept & Manual Bonus Banner */}
         <View
           style={[
             styles.autoAcceptBanner,
-            (!isDailyBonusActive || dailyBonusRate <= 0) && {
-              backgroundColor: '#F8FAFC',
-              borderColor: '#E2E8F0',
-            },
+            { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' },
           ]}
         >
           <Ionicons
-            name={isDailyBonusActive && dailyBonusRate > 0 ? 'gift' : 'information-circle-outline'}
+            name="gift-outline"
             size={18}
-            color={isDailyBonusActive && dailyBonusRate > 0 ? '#15803D' : '#64748B'}
+            color={colors.primary}
           />
           <Text
             style={[
               styles.autoAcceptText,
-              (!isDailyBonusActive || dailyBonusRate <= 0) && { color: '#475569' },
+              { color: '#1E40AF' },
             ]}
           >
-            {isDailyBonusActive && dailyBonusRate > 0
-              ? `Today's Running Bonus: ${dailyBonusRate}% Active (Auto-applied to deposits)`
-              : `Today's Running Bonus: 0% (No Bonus Active)`}
+            Auto-Accept Deposit • Manual Bonus Only (0% if left empty)
           </Text>
         </View>
 
@@ -591,7 +557,7 @@ export const ClientOcrDepositScreen = () => {
                 <View style={styles.clientInfoCol}>
                   <Text style={styles.selectedClientName}>{selectedClient.name}</Text>
                   <Text style={styles.selectedClientMeta}>
-                    +91 {selectedClient.phone} • Today's Bonus: {effectiveBonusPct}%
+                    +91 {selectedClient.phone} • Bonus: {effectiveBonusPct}%
                   </Text>
                   <Text style={styles.selectedClientBal}>
                     Balance: {formatPaiseToINR(selectedClient.totalBalancePaise || 0)}
@@ -857,13 +823,21 @@ export const ClientOcrDepositScreen = () => {
             label="UTR / 12-Digit Reference Number"
             placeholder="e.g. 432156789012"
             leftIcon="barcode-outline"
-            rightIcon={mode === 'ocr' ? 'lock-closed' : undefined}
+            rightIcon={
+              mode === 'ocr' && Boolean(extracted?.utrNumber || extracted?.upiRefNumber)
+                ? 'lock-closed'
+                : undefined
+            }
             value={utrText}
             onChangeText={setUtrText}
-            editable={mode !== 'ocr'}
+            editable={
+              mode !== 'ocr' || !Boolean(extracted?.utrNumber || extracted?.upiRefNumber)
+            }
             helperText={
-              mode === 'ocr'
+              mode === 'ocr' && Boolean(extracted?.utrNumber || extracted?.upiRefNumber)
                 ? '🔒 Extracted from OCR scan (Locked). Switch to Direct Deposit to modify.'
+                : mode === 'ocr'
+                ? 'UTR not visible on screenshot — optional (or enter manually if visible)'
                 : 'Protected by duplicate UTR anti-fraud guard'
             }
           />
@@ -872,16 +846,49 @@ export const ClientOcrDepositScreen = () => {
             label="Payment App / Channel"
             placeholder="e.g. Google Pay, PhonePe, Paytm, Bank IMPS"
             leftIcon="phone-portrait-outline"
-            rightIcon={mode === 'ocr' ? 'lock-closed' : undefined}
+            rightIcon={mode === 'ocr' && Boolean(extracted?.paymentAppName) ? 'lock-closed' : undefined}
             value={paymentAppText}
             onChangeText={setPaymentAppText}
-            editable={mode !== 'ocr'}
+            editable={mode !== 'ocr' || !Boolean(extracted?.paymentAppName)}
             helperText={
-              mode === 'ocr'
+              mode === 'ocr' && Boolean(extracted?.paymentAppName)
                 ? '🔒 Detected from OCR receipt (Locked)'
                 : undefined
             }
           />
+
+          {/* Manual Bonus % Field (Always optional & editable in both OCR and Direct modes) */}
+          <CustomInput
+            label="Manual Bonus % (Optional — Default 0%)"
+            placeholder="0 (Leave blank for 0% bonus)"
+            keyboardType="decimal-pad"
+            leftIcon="gift-outline"
+            value={manualBonusText}
+            onChangeText={(txt) => setManualBonusText(txt.replace(/[^0-9.]/g, ''))}
+            helperText="Enter custom bonus % for this deposit, or leave empty for 0%."
+          />
+
+          <View style={styles.bonusChipRow}>
+            {[0, 2, 5, 10].map((pct) => {
+              const selected = effectiveBonusPct === pct;
+              return (
+                <TouchableOpacity
+                  key={pct}
+                  style={[styles.bonusPresetChip, selected && styles.bonusPresetChipActive]}
+                  onPress={() => setManualBonusText(pct === 0 ? '' : String(pct))}
+                >
+                  <Text
+                    style={[
+                      styles.bonusPresetChipText,
+                      selected && styles.bonusPresetChipTextActive,
+                    ]}
+                  >
+                    {pct}%
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
 
           <CustomInput
             label="Remarks / Notes (Optional)"
@@ -900,9 +907,9 @@ export const ClientOcrDepositScreen = () => {
               </View>
               <View style={styles.summaryRow}>
                 <Text style={styles.summaryLabel}>
-                  Today's Running Bonus ({effectiveBonusPct}%)
+                  Manual Bonus ({effectiveBonusPct}%)
                 </Text>
-                <Text style={[styles.summaryValue, { color: '#15803D' }]}>
+                <Text style={[styles.summaryValue, { color: effectiveBonusPct > 0 ? '#15803D' : colors.textSecondary }]}>
                   +{formatPaiseToINR(bonusPaise)}
                 </Text>
               </View>
@@ -983,7 +990,7 @@ export const ClientOcrDepositScreen = () => {
                     + Add New Client: "{clientSearch.trim()}"
                   </Text>
                   <Text style={styles.quickAddSub}>
-                    Fast setup with only Name & Phone • Today's Bonus: {effectiveBonusPct}%
+                    Fast setup with only Name & Phone
                   </Text>
                 </View>
                 <Ionicons name="chevron-forward" size={16} color={colors.primary} />
@@ -1044,7 +1051,7 @@ export const ClientOcrDepositScreen = () => {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.optionName}>{item.name}</Text>
                     <Text style={styles.optionSub}>
-                      +91 {item.phone} • Today's Bonus: {effectiveBonusPct}%
+                      +91 {item.phone}
                     </Text>
                   </View>
                   <View style={{ alignItems: 'flex-end' }}>
@@ -1085,7 +1092,7 @@ export const ClientOcrDepositScreen = () => {
                 <View style={{ flex: 1, marginRight: 8 }}>
                   <Text style={styles.modalTitle}>Add Client Account</Text>
                   <Text style={styles.quickCreateSubText}>
-                    Only Name & Phone required • Running Bonus: {effectiveBonusPct}%
+                    Only Name & Phone required
                   </Text>
                 </View>
                 <TouchableOpacity onPress={() => setQuickCreateVisible(false)}>
@@ -1117,9 +1124,9 @@ export const ClientOcrDepositScreen = () => {
                 />
 
                 <View style={styles.dailyBonusNoticePill}>
-                  <Ionicons name="gift" size={16} color="#15803D" />
-                  <Text style={styles.dailyBonusNoticeText}>
-                    Today's running bonus ({effectiveBonusPct}%) will automatically apply to this client's deposits.
+                  <Ionicons name="gift-outline" size={16} color={colors.primary} />
+                  <Text style={[styles.dailyBonusNoticeText, { color: '#1E40AF' }]}>
+                    Bonus is added manually when processing deposits (0% by default).
                   </Text>
                 </View>
 
@@ -1697,6 +1704,33 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#1D4ED8',
     fontWeight: '700',
+  },
+  bonusChipRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: -6,
+    marginBottom: 14,
+  },
+  bonusPresetChip: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: colors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: colors.cardBorder,
+    alignItems: 'center',
+  },
+  bonusPresetChipActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  bonusPresetChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  bonusPresetChipTextActive: {
+    color: colors.white,
   },
 });
 

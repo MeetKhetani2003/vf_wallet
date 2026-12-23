@@ -112,7 +112,13 @@ const mapBackendTxn = (t: any): Transaction => {
     type: (t.type?.toLowerCase() || 'deposit') as any,
     status: (t.status?.toLowerCase() || 'pending') as any,
     amountPaise: t.amountPaise,
-    bonusPercentage: t.user?.bonusPercentage ?? t.bonusPercentage ?? 0,
+    bonusPercentage:
+      parsedOcr?.bonusPercentageApplied ??
+      parsedOcr?.manualBonusRate ??
+      t.bonusPercentage ??
+      (t.amountPaise > 0 && t.bonusPaise > 0
+        ? Math.round((t.bonusPaise / t.amountPaise) * 100)
+        : 0),
     bonusPaise: t.bonusPaise || 0,
     bonusDeductedPaise:
       t.type?.toLowerCase() === 'withdrawal' ? t.bonusPaise || 0 : 0,

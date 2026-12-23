@@ -37,7 +37,7 @@ export async function seedDefaultAdmin() {
           passwordHash,
           role: SUPER_ADMIN_CONFIG.role,
           isBlocked: false,
-          bonusPercentage: 10.0,
+          bonusPercentage: 0.0,
           totalBalancePaise: 0,
         },
       });
@@ -58,7 +58,7 @@ export async function seedDefaultAdmin() {
       console.log(`[Seed] 🛡️ Super Admin (${SUPER_ADMIN_CONFIG.phone}) verified and active.`);
     }
 
-    // Ensure default running daily bonus rate setting exists
+    // Ensure default running daily bonus rate setting exists (0% - manual bonus on deposit)
     const existingBonusSetting = await prisma.systemSetting.findUnique({
       where: { key: 'running_daily_bonus_rate' },
     });
@@ -66,10 +66,10 @@ export async function seedDefaultAdmin() {
       await prisma.systemSetting.create({
         data: {
           key: 'running_daily_bonus_rate',
-          value: '10',
+          value: '0',
         },
       });
-      console.log('[Seed] ✅ Seeded default running daily bonus rate: 10%');
+      console.log('[Seed] ✅ Seeded default daily bonus rate: 0%');
     }
   } catch (error) {
     console.error('[Seed] Warning: Error checking/seeding Super Admin:', error);

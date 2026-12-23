@@ -88,28 +88,15 @@ export const UserCard: React.FC<UserCardProps> = ({
           </Text>
         </View>
 
-        <View style={user.bonusPercentage ? styles.customBonusChip : styles.limitChip}>
+        <View style={styles.limitChip}>
           <Ionicons
-            name={user.bonusPercentage ? 'gift-outline' : 'repeat-outline'}
+            name="gift-outline"
             size={12}
-            color={user.bonusPercentage ? '#166534' : colors.primary}
+            color={colors.primary}
           />
           <Text style={styles.limitChipText}>
-            {user.bonusPercentage ? (
-              <>
-                Custom Bonus:{' '}
-                <Text style={[styles.limitChipBold, { color: '#166534' }]}>
-                  {user.bonusPercentage}%
-                </Text>
-              </>
-            ) : (
-              <>
-                Active Bonus:{' '}
-                <Text style={styles.limitChipBold}>
-                  {((user.activeBonusPaise ?? 0) / 100).toLocaleString('en-IN')} Pts
-                </Text>
-              </>
-            )}
+            Bonus Mode:{' '}
+            <Text style={styles.limitChipBold}>Manual (0% Default)</Text>
           </Text>
         </View>
       </View>
