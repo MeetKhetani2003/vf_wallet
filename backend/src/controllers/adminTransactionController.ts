@@ -430,14 +430,20 @@ export const createClientWithdrawal = async (
       });
     }
 
-    // Direct 1:1 Cash & Points Withdrawal (NO bonus deduction).
-    // Note: Legacy bonus-cycle withdraw code is preserved in _legacyWithdrawWithBonus.ts.
+    // Direct Withdrawal (NO bonus deduction):
+    // `amountPaise` = Points cut from client wallet (defaults to cash amount or manually modified).
+    // `cashPaidPaise` = Actual Cash (INR) paid out matching screenshot.
     const previousCycleWithdrawn = client.cycleWithdrawnPaise || 0;
     const newCycleWithdrawn = previousCycleWithdrawn + parsedAmountPaise;
 
-    const bonusExcludedPaise = 0;
-    const isBonusDeductionTriggered = false;
-    const actualPayoutPaise = parsedAmountPaise; // ₹15,000 cash cut = 15,000 points cut
+    const rawCashPaidPaise =
+      req.body.cashPaidPaise !== undefined && req.body.cashPaidPaise !== null
+        ? Number(req.body.cashPaidPaise)
+        : NaN;
+    const actualPayoutPaise =
+      !isNaN(rawCashPaidPaise) && rawCashPaidPaise > 0
+        ? Math.round(rawCashPaidPaise)
+        : parsedAmountPaise;
     const newTotalBalancePaise = Math.max(0, client.totalBalancePaise - parsedAmountPaise);
 
     const paymentAppStr = upiId

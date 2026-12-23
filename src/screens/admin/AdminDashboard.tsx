@@ -671,6 +671,16 @@ export const AdminDashboard = () => {
 
           <TouchableOpacity
             style={styles.actionItem}
+            onPress={() => navigation.navigate('CashbookTally')}
+          >
+            <View style={[styles.actionIconBox, { backgroundColor: '#E0F2FE' }]}>
+              <Ionicons name="calculator-outline" size={20} color="#0284C7" />
+            </View>
+            <Text style={styles.actionItemText}>Cashbook Tally</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.actionItem}
             onPress={() => navigation.navigate('BackupRestore')}
           >
             <View style={[styles.actionIconBox, { backgroundColor: '#EDE9FE' }]}>
@@ -680,6 +690,28 @@ export const AdminDashboard = () => {
           </TouchableOpacity>
         </View>
       </View>
+
+      {/* Cashbook Tally Banner on Home Page */}
+      <TouchableOpacity
+        style={[styles.backupBanner, { backgroundColor: '#F0F9FF', borderColor: '#BAE6FD', marginBottom: 12 }]}
+        onPress={() => navigation.navigate('CashbookTally')}
+        activeOpacity={0.85}
+      >
+        <View style={styles.backupBannerLeft}>
+          <View style={[styles.backupBannerIcon, { backgroundColor: '#E0F2FE' }]}>
+            <Ionicons name="calculator" size={22} color="#0284C7" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.backupBannerTitle, { color: '#0369A1' }]}>
+              Cashbook Tally
+            </Text>
+            <Text style={[styles.backupBannerSub, { color: '#0284C7' }]}>
+              Side-by-side Deposit & Withdraw tally pad with big-screen total
+            </Text>
+          </View>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color="#0284C7" />
+      </TouchableOpacity>
 
       {/* Backup & Restore Console Banner */}
       <TouchableOpacity

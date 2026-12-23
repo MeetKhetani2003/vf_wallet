@@ -48,6 +48,8 @@ export const ClientWithdrawScreen = () => {
   const [clientSearch, setClientSearch] = useState('');
 
   const [amountText, setAmountText] = useState('');
+  const [pointsText, setPointsText] = useState('');
+  const [isPointsManual, setIsPointsManual] = useState(false);
   const [payoutMethod, setPayoutMethod] = useState<'upi' | 'bank' | 'direct'>('upi');
   const [upiId, setUpiId] = useState('');
   const [bankName, setBankName] = useState('');
@@ -73,7 +75,7 @@ export const ClientWithdrawScreen = () => {
         setScannedDetails(res.extracted);
         if (res.extracted.amountPaise !== null && res.extracted.amountPaise > 0) {
           setScannedPayoutPaise(res.extracted.amountPaise);
-          // Auto-fill the scanned screenshot amount (e.g. ₹15,000) so ₹15,000 cash & 15,000 points are cut 1:1
+          // Auto-fill cash payout from scanned screenshot (matches screenshot amount)
           const scannedRupees = res.extracted.amountPaise / 100;
           const scannedStr = Number.isInteger(scannedRupees)
             ? String(scannedRupees)
@@ -81,6 +83,9 @@ export const ClientWithdrawScreen = () => {
           setAmountText((prev) => {
             if (!prev.trim() || prev === lastAutoFilledAmount) {
               setLastAutoFilledAmount(scannedStr);
+              if (!isPointsManual) {
+                setPointsText(scannedStr);
+              }
               return scannedStr;
             }
             return prev;
@@ -229,6 +234,9 @@ export const ClientWithdrawScreen = () => {
     setIfsc(client.bankAccount?.ifsc || '');
     setAccountHolderName(client.bankAccount?.accountHolderName || client.name);
     setAmountText('');
+    setPointsText('');
+    setIsPointsManual(false);
+    setLastAutoFilledAmount(null);
     setPickerVisible(false);
     setClientSearch('');
   };
@@ -254,17 +262,21 @@ export const ClientWithdrawScreen = () => {
     return c.name.toLowerCase().includes(q) || c.phone.includes(q);
   });
 
-  // Direct 1:1 Cash & Points Withdrawal (NO bonus deduction).
-  // Note: Legacy bonus-cycle helper is preserved in src/utils/legacyWithdrawWithBonus.ts.
+  // Cash Payout (matched against uploaded screenshot) + Editable Points to Deduct
   const totalBalancePaise = selectedClient?.totalBalancePaise || 0;
-  const numericAmount = parseFloat(amountText.replace(/,/g, '')) || 0;
-  const requestedPaise = numericAmount > 0 ? rupeesToPaise(numericAmount) : 0;
+  const numericCash = parseFloat(amountText.replace(/,/g, '')) || 0;
+  const finalCashPayoutPaise = numericCash > 0 ? rupeesToPaise(numericCash) : 0;
 
-  const effectiveDebitPointsPaise = requestedPaise;
-  const finalCashPayoutPaise = requestedPaise;
+  const numericPoints = parseFloat(pointsText.replace(/,/g, '')) || 0;
+  const effectiveDebitPointsPaise = isPointsManual
+    ? numericPoints > 0
+      ? rupeesToPaise(numericPoints)
+      : 0
+    : finalCashPayoutPaise;
+
   const remainingBalancePaise = Math.max(0, totalBalancePaise - effectiveDebitPointsPaise);
 
-  // Verification: Scanned receipt amount MUST match the withdrawal cash/points amount (e.g. ₹15,000 screenshot = 15,000 cash + 15,000 points cut)
+  // Verification: Scanned receipt amount MUST match Cash Payout (₹), while Points may be edited manually
   const isAmountMatched =
     scannedPayoutPaise !== null &&
     finalCashPayoutPaise > 0 &&
@@ -276,8 +288,13 @@ export const ClientWithdrawScreen = () => {
       return;
     }
 
+    if (finalCashPayoutPaise <= 0) {
+      Alert.alert('Invalid Cash Amount', 'Please upload a receipt or enter a valid cash payout amount.');
+      return;
+    }
+
     if (effectiveDebitPointsPaise <= 0) {
-      Alert.alert('Invalid Amount', 'Please enter a valid points withdrawal amount.');
+      Alert.alert('Invalid Points', 'Please enter valid points to deduct from client wallet.');
       return;
     }
 
@@ -355,6 +372,8 @@ export const ClientWithdrawScreen = () => {
             ).toLocaleString('en-IN')}`
         );
         setAmountText('');
+        setPointsText('');
+        setIsPointsManual(false);
         setLastAutoFilledAmount(null);
         setNotes('');
         setScreenshotUri(null);
@@ -397,7 +416,7 @@ export const ClientWithdrawScreen = () => {
     <ScreenContainer scrollable backgroundColor={colors.background}>
       <Header
         title="Client Withdrawal"
-        subtitle="1:1 Cash & Points Payout (Auto-Accept)"
+        subtitle="Receipt Match + Manual Points (No Bonus Cut)"
       />
 
       <View style={styles.content}>
@@ -449,17 +468,17 @@ export const ClientWithdrawScreen = () => {
               </Text>
             </View>
 
-            {requestedPaise > 0 && (
+            {finalCashPayoutPaise > 0 && (
               <View style={[styles.ruleStatusBox, styles.ruleBoxNormal]}>
                 <View style={styles.ruleStatusHeader}>
                   <Ionicons name="checkmark-circle" size={18} color="#15803D" />
                   <Text style={[styles.ruleStatusTitle, styles.ruleTitleNormal]}>
-                    1:1 Direct Settlement (No Bonus Cut)
+                    Direct Settlement (No Bonus Cut)
                   </Text>
                 </View>
 
                 <Text style={styles.ruleStatusDesc}>
-                  ₹{(finalCashPayoutPaise / 100).toLocaleString('en-IN')} Cash and{' '}
+                  ₹{(finalCashPayoutPaise / 100).toLocaleString('en-IN')} Cash (matches receipt) and{' '}
                   {(effectiveDebitPointsPaise / 100).toLocaleString('en-IN')} Points will be cut from{' '}
                   {selectedClient.name}.
                 </Text>
@@ -467,13 +486,15 @@ export const ClientWithdrawScreen = () => {
                 <View style={styles.calcDivider} />
 
                 <View style={styles.calcRow}>
-                  <Text style={styles.calcLabel}>Cash Cut (Payout):</Text>
+                  <Text style={styles.calcLabel}>Cash Payout (Matches Receipt):</Text>
                   <Text style={styles.calcVal}>
                     ₹{(finalCashPayoutPaise / 100).toLocaleString('en-IN')}
                   </Text>
                 </View>
                 <View style={styles.calcRow}>
-                  <Text style={styles.calcLabel}>Points Cut (Debit):</Text>
+                  <Text style={styles.calcLabel}>
+                    Points to Cut{isPointsManual ? ' (Manual)' : ' (As Per Cash)'}:
+                  </Text>
                   <Text style={styles.calcVal}>
                     -{(effectiveDebitPointsPaise / 100).toLocaleString('en-IN')} Points
                   </Text>
@@ -493,33 +514,45 @@ export const ClientWithdrawScreen = () => {
         <View style={styles.card}>
           <View style={styles.amountHeaderRow}>
             <Text style={styles.stepTitle}>3. Enter Payout Details</Text>
-            {selectedClient && totalBalancePaise > 0 && (
-              <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
-                <TouchableOpacity
-                  style={styles.maxChip}
-                  onPress={() => {
-                    setLastAutoFilledAmount(null);
-                    setAmountText((totalBalancePaise / 100).toString());
-                  }}
-                >
-                  <Text style={styles.maxChipText}>
-                    All Points: {(totalBalancePaise / 100).toLocaleString('en-IN')}
-                  </Text>
-                </TouchableOpacity>
-              </View>
+            {isPointsManual && amountText.trim().length > 0 && pointsText !== amountText && (
+              <TouchableOpacity
+                style={styles.maxChip}
+                onPress={() => {
+                  setIsPointsManual(false);
+                  setPointsText(amountText);
+                }}
+              >
+                <Text style={styles.maxChipText}>Sync Points = Cash</Text>
+              </TouchableOpacity>
             )}
           </View>
 
           <CustomInput
-            label="Withdrawal Amount (₹ / Points)"
-            placeholder="e.g. 15000 (or upload screenshot to auto-fill)"
+            label="Cash Payout Amount (₹) — Matches Screenshot"
+            placeholder="Upload receipt or enter ₹ amount (e.g. 15000)"
             keyboardType="decimal-pad"
-            leftIcon="wallet-outline"
+            leftIcon="cash-outline"
             value={amountText}
             onChangeText={(val) => {
               setLastAutoFilledAmount(null);
               setAmountText(val);
+              if (!isPointsManual) {
+                setPointsText(val);
+              }
             }}
+          />
+
+          <CustomInput
+            label="Points to Cut (Defaults to Cash, Editable)"
+            placeholder="Same as ₹ cash or edit manually"
+            keyboardType="decimal-pad"
+            leftIcon="wallet-outline"
+            value={pointsText}
+            onChangeText={(val) => {
+              setIsPointsManual(true);
+              setPointsText(val);
+            }}
+            helperText="Auto-fills from Cash amount; you can edit points manually."
           />
 
           {/* Payout Method Tabs */}
@@ -717,7 +750,8 @@ export const ClientWithdrawScreen = () => {
             disabled={
               isSubmitting ||
               !selectedClient ||
-              requestedPaise <= 0
+              finalCashPayoutPaise <= 0 ||
+              effectiveDebitPointsPaise <= 0
             }
             fullWidth
             size="lg"
@@ -792,9 +826,7 @@ export const ClientWithdrawScreen = () => {
                     <Text style={styles.optionBalance}>
                       {((item.totalBalancePaise || 0) / 100).toLocaleString('en-IN')} Points
                     </Text>
-                    <Text style={styles.optionBalLabel}>
-                      Bonus: {((item.activeBonusPaise || 0) / 100).toLocaleString('en-IN')} Pts
-                    </Text>
+                    <Text style={styles.optionBalLabel}>Wallet Balance</Text>
                   </View>
                 </TouchableOpacity>
               )}
